@@ -5,3 +5,7 @@ __pycache__/
 *.local.json
 .monitor-state/
 *.log
+.venv/
+.dashboard/
+web/node_modules/
+web/dist/

@@ -1,6 +1,16 @@
-# Codex 额度监测与续跑
+# monitorAgent
+
+用于监测任务执行以及 token 用量。
 
 在同一台电脑上监测一个 Codex 任务，通过官方 App Server 查询账户的 5 小时和周额度、查找和观察本地线程，并在额度恢复后从原线程继续。适合晚上交给 Codex 执行一个有明确完成标准的任务。
+
+## 网页控制台
+
+本地网页提供任务列表、立即监测、一次或每日跨午夜排期、暂停、额度总览和事件记录。后台继续使用项目已有的命令行监测逻辑。完成构建后，用 `python -m dashboard` 启动并打开 [本机控制台](http://127.0.0.1:8765)。
+
+- [实施计划](docs/implementation-plan.md)
+- [技术说明和服务器准备清单](docs/architecture.md)
+- [安装、操作、备份和排错](docs/operations.md)
 
 ## 选择运行方式
 
@@ -14,7 +24,7 @@
 
 需要 Python 3.10+ 和较新的 Codex CLI。额度和 Goal 依赖 `ordinaryUsageAllowed` 与 `thread/goal/get`。macOS、Linux 和 Windows 都可以用本地 stdio 模式。和现有运行中会话共享 Unix socket 的方式适用于 macOS、Linux。
 
-1. 执行 `git clone git@github.com:yhongliang/monitorAgent.git`，进入 `monitorAgent` 目录。安装 Codex CLI 后运行 `codex login`，用自己的 ChatGPT Plus 账户登录。
+1. 执行 `git clone https://github.com/yhongliang/monitorAgent.git`，进入 `monitorAgent` 目录。安装 Codex CLI 后运行 `codex login`，用自己的 ChatGPT Plus 账户登录。
 2. 执行 `python3 monitor.py status`，确认能读取 5 小时、周额度和官方的 `allowed` 标志。
 3. 复制 [job.example.json](job.example.json) 为 `job.local.json`，填写本机工作目录 `cwd` 和任务 `prompt`。相对路径以配置文件所在目录为准。
 4. 用 `python3 monitor.py run job.local.json` 运行。Windows 可将 `python3` 换成 `py -3`。当 Codex CLI 不在 PATH 时，把 `--codex /path/to/codex` 放在子命令前。
@@ -70,7 +80,7 @@ python3 monitor.py status --socket .monitor-state/codex.sock --thread YOUR_THREA
 ## 验证与排错
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -p 'test_monitor.py' -v
 ```
 
 - `status` 先验证只读连接，`threads` 再验证会话可见性。CLI 登录账户、工作目录和会话所在机器需对应。

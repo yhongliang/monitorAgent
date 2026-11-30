@@ -9,7 +9,9 @@ import json
 from pathlib import Path
 import os
 import sys
+from threading import Event
 import time
+from typing import Callable
 import uuid
 
 from app_server import AppServer, ConnectionError, RpcError, ServerError
@@ -27,6 +29,19 @@ DEFAULTS = {
     "skip_card_within_seconds": 900, "reviewer": None,
 }
 RUN_OPTIONS = {"approvalPolicy": "never", "sandbox": "workspace-write"}
+MONITOR_PAUSED = 75
+
+
+class RunControl:
+    """Communicate with a supervising service without changing the CLI workflow."""
+
+    def __init__(self, observe: Callable[[str, str, dict], None], should_stop=None):
+        self.observe = observe
+        self.stop = Event()
+        self.should_stop = should_stop
+
+    def is_stopping(self):
+        return self.stop.is_set() or (self.should_stop is not None and self.should_stop())
 
 
 def log(message):
@@ -207,7 +222,7 @@ def card_for_short_window(job, state, quota, now):
     return {}
 
 
-def redeem_if_allowed(server, job, state, quota, usage_limited, now):
+def redeem_if_allowed(server, job, state, quota, usage_limited, now, control=None):
     pending = state.data.get("pending_reset")
     if pending:
         if pending["account"] != quota["account"] or not job["max_auto_resets"]:
@@ -231,8 +246,9 @@ def redeem_if_allowed(server, job, state, quota, usage_limited, now):
         raise
     if result not in ("reset", "alreadyRedeemed", "nothingToReset", "noCredit"):
         raise ValueError("重置卡兑换返回未知状态，请检查账户的兑换记录")
-    state.save(pending_reset=None)
-    log(f"官方重置卡接口返回 {result}")
+    successes = state.data.get("reset_successes", 0) + (result in ("reset", "alreadyRedeemed"))
+    state.save(pending_reset=None, reset_successes=successes)
+    report(control, "reset", f"官方重置卡接口返回 {result}", outcome=result, reset_count=successes)
     return True
 
 
@@ -271,7 +287,7 @@ def goal_status(server, thread_id):
     return goal["status"] if goal else None
 
 
-def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=False):
+def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=False, control=None):
     initial = not previous_turn and goal != "usageLimited"
     if not fresh:
         options = {"threadId": thread_id, "cwd": job["cwd"]}
@@ -281,13 +297,15 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
         if (current["status"]["type"] != "idle" or latest.get("id") != previous_turn
                 or goal_status(server, thread_id) != goal):
             raise ConnectionError("线程状态已变化，将重新读取")
+    if control and control.is_stopping():
+        return False
     resumes = state.data["resumes"] + (not initial)
     state.save(thread_id=thread_id, dispatch={"previous_turn": previous_turn}, resumes=resumes)
     if goal == "usageLimited":
         server.call("thread/goal/set", {"threadId": thread_id, "status": "active"})
         state.save(dispatch=None)
-        log("已恢复额度受限的 Codex Goal")
-        return
+        report(control, "running", "已恢复额度受限的 Codex Goal", thread_id=thread_id, resumes=resumes)
+        return True
     turn = server.call("turn/start", {
         "threadId": thread_id,
         "approvalPolicy": "never",
@@ -296,20 +314,37 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
     })["turn"]
     state.save(dispatch=None, expected_turn=turn["id"], previous_turn=previous_turn,
                expected_deadline=time.time() + 120)
-    log(f"已{'启动' if initial else '续跑'} Codex 回合 {turn['id']}，线程 {thread_id}")
+    report(control, "running", "Codex 回合已启动" if initial else "Codex 已沿原线程续跑",
+           thread_id=thread_id, turn_id=turn["id"], resumes=resumes)
+    return True
 
 
-def announce(job, event, message, quota=None, turn=None):
-    log(message)
+def report(control, event, message, **details):
+    if event == "running" and details.get("turn_id"):
+        log(f"{message} · 回合 {details['turn_id']}，线程 {details['thread_id']}")
+    else:
+        log(message)
+    if control:
+        control.observe(event, message, details)
+
+
+def announce(job, event, message, quota=None, turn=None, control=None, **details):
+    if quota is not None:
+        details["quota"] = quota_summary(quota)
+    report(control, event, message, **details)
     if job["reviewer"]:
         context = {"status": event, "turn_status": (turn or {}).get("status")}
         if quota is not None:
             context["quota"] = quota_summary(quota)
-        log(f"第三方模型 · {review(job['reviewer'], context)}")
+        report(control, "review", f"第三方模型 · {review(job['reviewer'], context)}")
 
 
-def supervise(server, job, state):
+def supervise(server, job, state, control=None):
     thread_id = state.data["thread_id"]
+    if control:
+        control.observe("synced", "已读取执行状态", {"thread_id": thread_id,
+                        "resumes": state.data["resumes"],
+                        "reset_count": state.data.get("reset_successes", 0)})
     if state.data.get("dispatch"):
         raise ValueError("上次派发结果未确认，请先检查会话，避免重复发出指令")
     account = server.call("account/read", {"refreshToken": False})
@@ -319,6 +354,8 @@ def supervise(server, job, state):
     while True:
         turn = {}
         goal = None
+        if control and control.is_stopping() and not thread_id:
+            return MONITOR_PAUSED
         if thread_id:
             thread, turn = read_thread(server, thread_id)
             ensure_thread(thread, job["cwd"])
@@ -327,7 +364,7 @@ def supervise(server, job, state):
                 flags = thread["status"].get("activeFlags") or []
                 notice = "等待用户审批或输入" if flags else "Codex 正在运行"
                 if last_notice != notice:
-                    log(notice)
+                    report(control, "approval" if flags else "running", notice, thread_id=thread_id)
                     last_notice = notice
                 time.sleep(job["poll_seconds"])
                 continue
@@ -345,49 +382,64 @@ def supervise(server, job, state):
                     raise ValueError("无法确认上一回合的结果，请检查会话")
 
         usage_limited = goal == "usageLimited" or (goal is None and usage_interrupted(turn))
+        stopping = control and control.is_stopping()
+        if stopping and not (goal == "complete" or (turn.get("status") == "completed" and not goal)):
+            return MONITOR_PAUSED
         if state.data.get("pending_reset"):
             quota = limits(server)
             bind_account(state, quota)
-            redeem_if_allowed(server, job, state, quota, usage_limited, int(time.time()))
+            if control and control.is_stopping():
+                return MONITOR_PAUSED
+            redeem_if_allowed(server, job, state, quota, usage_limited, int(time.time()), control)
             continue
         if goal in ("paused", "blocked", "budgetLimited"):
-            announce(job, goal, f"Codex Goal 状态为 {goal}，监测已停止", turn=turn)
+            announce(job, goal, f"Codex Goal 状态为 {goal}，监测已停止", turn=turn, control=control)
             return 2
         if goal == "complete" or (turn.get("status") == "completed" and not goal):
-            announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn)
+            announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn, control=control)
             state.save(finished=True)
             return 0
         if goal == "active" and not usage_limited:
             # Give the native Goals dispatcher the opportunity to start subsequent turns.
             if last_notice != "goal":
-                log("Codex Goal 仍处于活动状态")
+                report(control, "running", "Codex Goal 仍处于活动状态")
                 last_notice = "goal"
             time.sleep(job["poll_seconds"])
             continue
         if not usage_limited and (turn or not job["prompt"]):
-            announce(job, "manual_check", "任务需要人工检查，监测已停止", turn=turn)
+            announce(job, "manual_check", "任务需要人工检查，监测已停止", turn=turn, control=control)
             return 2
         if usage_limited and state.data["resumes"] >= job["max_resumes"]:
-            announce(job, "resume_limit", "已达到本任务的自动续跑次数上限", turn=turn)
+            announce(job, "resume_limit", "已达到本任务的自动续跑次数上限", turn=turn, control=control)
             return 2
 
         quota = limits(server)
         bind_account(state, quota)
         now = int(time.time())
+        if control and control.is_stopping():
+            return MONITOR_PAUSED
         marker = turn.get("id") or ("goal" if usage_limited else None)
         if marker and state.data.get("limit_marker") != marker:
             state.save(limit_marker=marker, retry_after=now + 90)
-        if redeem_if_allowed(server, job, state, quota, usage_limited, now):
+        if redeem_if_allowed(server, job, state, quota, usage_limited, now, control):
             continue
         remaining_delay = state.data.get("retry_after", 0) - now if usage_limited else 0
         if not permits_work(quota) or remaining_delay > 0:
             notice = "verifying_quota" if permits_work(quota) else "waiting_for_quota"
+            delay = next_quota_delay(quota, now, job["poll_seconds"])
+            if permits_work(quota):
+                delay = min(delay, max(5, remaining_delay))
             if last_notice != notice:
                 announce(job, notice, f"等候额度确认 {json.dumps(quota_summary(quota), ensure_ascii=False)}",
-                         quota=quota, turn=turn)
+                         quota=quota, turn=turn, control=control, next_check_at=now + delay)
                 last_notice = notice
-            delay = next_quota_delay(quota, now, job["poll_seconds"])
-            time.sleep(min(delay, max(5, remaining_delay)) if permits_work(quota) else delay)
+            elif control:
+                control.observe("quota_check", "额度已复查", {"quota": quota_summary(quota),
+                                                           "next_check_at": now + delay})
+            if control:
+                control.stop.wait(delay)
+            else:
+                time.sleep(delay)
             continue
 
         fresh = not thread_id
@@ -395,11 +447,14 @@ def supervise(server, job, state):
             thread = server.call("thread/start", RUN_OPTIONS | {"cwd": job["cwd"]})["thread"]
             ensure_thread(thread, job["cwd"])
             thread_id = thread["id"]
-        dispatch_turn(server, job, state, thread_id, turn.get("id"), goal, fresh=fresh)
+        if control and control.is_stopping():
+            return MONITOR_PAUSED
+        if not dispatch_turn(server, job, state, thread_id, turn.get("id"), goal, fresh=fresh, control=control):
+            return MONITOR_PAUSED
         last_notice = None
 
 
-def run_job(executable, path):
+def run_job(executable, path, control=None):
     job = load_job(path)
     private_env = (job["reviewer"] or {}).get("api_key_env")
     state_path = path.parent / ".monitor-state" / f"{path.name}.json"
@@ -412,13 +467,20 @@ def run_job(executable, path):
         while True:
             try:
                 with AppServer(executable, job["socket"], private_env) as server:
-                    return supervise(server, job, state)
-            except ConnectionError as error:
-                if state.data.get("dispatch") or failures >= 5:
+                    return supervise(server, job, state, control)
+            except (ConnectionError, RpcError) as error:
+                if state.data.get("dispatch"):
+                    raise ValueError("派发结果未确认，请先检查原会话，避免重复派发") from error
+                if isinstance(error, RpcError) or failures >= 5:
                     raise
                 failures += 1
-                log(f"{error}，将重新连接 ({failures}/5)")
-                time.sleep(min(60, 5 * 2 ** (failures - 1)))
+                report(control, "reconnecting", f"{error}，将重新连接 ({failures}/5)")
+                delay = min(60, 5 * 2 ** (failures - 1))
+                if control:
+                    if control.stop.wait(delay):
+                        return MONITOR_PAUSED
+                else:
+                    time.sleep(delay)
 
 
 def main():

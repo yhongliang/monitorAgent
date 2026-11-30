@@ -1,0 +1,162 @@
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+import unittest
+from unittest.mock import Mock
+
+from fastapi.testclient import TestClient
+
+from dashboard.api import create_app
+from dashboard.models import JobInput, Schedule, next_window
+from dashboard.store import Store
+from monitor import DEFAULTS, MONITOR_PAUSED, RunControl, State, supervise
+
+
+def stamp(value):
+    return datetime.fromisoformat(value + "+08:00").timestamp()
+
+
+class DashboardTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.data = {"title": "夜间回归测试", "cwd": str(self.root), "prompt": "模拟任务"}
+        self.store = Store(self.root / "state")
+
+    def test_overnight_window_uses_previous_day_when_already_open(self):
+        schedule = Schedule(mode="daily", start="23:00", end="07:00")
+        active = next_window(schedule, stamp("2026-12-01T02:00"))
+        self.assertEqual(active, (stamp("2026-11-30T23:00"), stamp("2026-12-01T07:00")))
+        future = next_window(schedule, stamp("2026-12-01T07:00"))
+        self.assertEqual(future, (stamp("2026-12-01T23:00"), stamp("2026-12-02T07:00")))
+
+    def test_scheduler_recovers_queued_work_but_marks_in_flight_for_review(self):
+        self.store.initialize()
+        now = stamp("2026-11-30T22:00")
+        payload = JobInput.model_validate(self.data)
+        first = self.store.create(payload, now)
+        second = self.store.create(payload, now + 1)
+        self.store.action(first["id"], "start", now + 2)
+        self.store.action(second["id"], "start", now + 3)
+        self.assertEqual(self.store.claim(now + 4)[0], first["id"])
+        self.assertIsNone(self.store.claim(now + 5))
+        self.store.recover(now + 6)
+        recovered = self.store.job(first["id"])
+        self.assertEqual((recovered["monitor_state"], recovered["codex_state"]), ("attention", "unknown"))
+        self.assertEqual(self.store.claim(now + 7)[0], second["id"])
+
+    def test_window_expiry_pauses_work_then_reschedules_daily_task(self):
+        self.store.initialize()
+        start = stamp("2026-11-30T23:00")
+        end = stamp("2026-12-01T07:00")
+        schedule = Schedule(mode="daily", start="23:00", end="07:00")
+        job = self.store.create(JobInput(**self.data, schedule=schedule), start - 120)
+        self.store.advance(start + 1)
+        self.assertEqual(self.store.claim(start + 1)[0], job["id"])
+        self.assertTrue(self.store.should_stop(job["id"], end))
+        self.store.advance(end)
+        self.assertEqual(self.store.job(job["id"])["monitor_state"], "pausing")
+        self.store.finish(job["id"], end + 1, "paused", "已暂停")
+        next_job = self.store.job(job["id"])
+        self.assertEqual(next_job["monitor_state"], "scheduled")
+        self.assertEqual(datetime.fromisoformat(next_job["next_start_at"]).timestamp(),
+                         stamp("2026-12-01T23:00"))
+
+    def test_once_missed_while_asleep_and_future_queue_is_not_launched(self):
+        self.store.initialize()
+        now = stamp("2026-11-30T22:00")
+        schedule = Schedule(mode="once", at="2026-11-30T23:00", duration_minutes=20)
+        job = self.store.create(JobInput(**self.data, schedule=schedule), now)
+        self.store.advance(stamp("2026-12-01T07:00"))
+        self.assertIsNone(self.store.claim(stamp("2026-12-01T07:00")))
+        self.assertEqual(self.store.job(job["id"])["monitor_state"], "attention")
+        self.assertEqual(self.store.events(job["id"], 1)[0]["kind"], "window_missed")
+
+    def test_quota_errors_keep_the_last_confirmed_snapshot(self):
+        self.store.initialize()
+        self.store.save_quota(100, data={"available_reset_cards": 3})
+        original = self.store.quota()
+        self.store.save_quota(160, error="临时无法连接")
+        self.assertEqual(self.store.quota(), original | {"error": "临时无法连接"})
+
+    def test_pause_stops_before_quota_or_turn_dispatch(self):
+        job = DEFAULTS | {"cwd": str(self.root), "prompt": "不会发出的测试提示"}
+        state = State(self.root / "run.json", job)
+        control = RunControl(Mock(), should_stop=lambda: True)
+        server = Mock()
+        server.call.return_value = {"account": {"type": "chatgpt"}}
+        self.assertEqual(supervise(server, job, state, control), MONITOR_PAUSED)
+        server.call.assert_called_once_with("account/read", {"refreshToken": False})
+
+    def test_api_validation_persistence_and_cross_origin_controls(self):
+        app = create_app(self.store.directory, start_scheduler=False)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            self.assertEqual(client.get("/api/jobs", headers={"host": "outside.invalid"}).status_code, 400)
+            blocked = client.post("/api/jobs", json=self.data, headers={"origin": "http://localhost"})
+            self.assertEqual(blocked.status_code, 403)
+            self.assertEqual(client.post("/api/jobs", data=self.data).status_code, 415)
+            self.assertEqual(client.post("/api/jobs", json=self.data | {"cwd": "."}).status_code, 422)
+            response = client.post("/api/jobs", json=self.data, headers={"origin": "http://127.0.0.1"})
+            self.assertEqual(response.status_code, 201)
+            job = response.json()
+            self.assertNotIn("prompt", job)
+            self.assertEqual(job["monitor_state"], "draft")
+            path = f"/api/jobs/{job['id']}"
+            updated = client.patch(path + "/schedule", json={"mode": "daily", "start": "23:00", "end": "07:00"})
+            self.assertEqual(updated.json()["monitor_state"], "scheduled")
+            self.assertEqual(client.post(path + "/actions/start", json={}).json()["monitor_state"], "queued")
+            self.assertEqual(client.post(path + "/actions/start", json={}).status_code, 409)
+            self.assertEqual(client.post(path + "/actions/pause", json={}).json()["monitor_state"], "paused")
+            self.assertEqual(client.get(path + "/events").json()[0]["kind"], "pause")
+
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            self.assertEqual(client.get("/api/jobs").json()[0]["monitor_state"], "paused")
+
+    def test_http_queue_pause_and_resume_with_isolated_runner(self):
+        in_turn = Event()
+        allow_turn_to_finish = Event()
+        calls = []
+
+        def fake_runner(_codex, config, control):
+            calls.append(config)
+            if len(calls) == 1:
+                control.observe("approval", "等待模拟审批", {"thread_id": "fixture-thread"})
+                in_turn.set()
+                self.assertTrue(control.stop.wait(5))
+                self.assertTrue(allow_turn_to_finish.wait(5))
+                return MONITOR_PAUSED
+            control.observe("completed", "模拟任务已完成", {})
+            return 0
+
+        def wait_for_state(client, job_id, state):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                for row in client.get("/api/jobs").json():
+                    if row["id"] == job_id and row["monitor_state"] == state:
+                        return row
+                time.sleep(0.025)
+            self.fail(f"{job_id} 未进入 {state}")
+
+        app = create_app(self.store.directory, runner=fake_runner, quota_reader=lambda: {
+            "short": None, "weekly": None, "available_reset_cards": 3, "allowed": True,
+        })
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            job = client.post("/api/jobs", json=self.data).json()
+            path = f"/api/jobs/{job['id']}"
+            client.post(path + "/actions/start", json={}).raise_for_status()
+            self.assertTrue(in_turn.wait(5))
+            self.assertEqual(wait_for_state(client, job["id"], "monitoring")["codex_state"], "approval")
+            client.post(path + "/actions/pause", json={}).raise_for_status()
+            self.assertEqual(wait_for_state(client, job["id"], "pausing")["thread_id"], "fixture-thread")
+            allow_turn_to_finish.set()
+            wait_for_state(client, job["id"], "paused")
+            client.post(path + "/actions/start", json={}).raise_for_status()
+            self.assertEqual(wait_for_state(client, job["id"], "completed")["codex_state"], "completed")
+            self.assertEqual(calls[0], calls[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
