@@ -1,0 +1,14 @@
+{
+  "cwd": "../your-project",
+  "prompt": "完成仓库中约定的三项修改，按顺序执行，运行现有测试，并报告实际通过的检查。",
+  "thread_id": null,
+  "continuation": "从当前会话的进度继续原任务。先检查已完成的步骤，然后按原范围完成余下任务并验证。遇到需要用户决定的事项时停止并报告。",
+  "socket": null,
+  "allow_detached_resume": false,
+  "poll_seconds": 30,
+  "max_resumes": 4,
+  "max_auto_resets": 0,
+  "reserve_reset_cards": 1,
+  "skip_card_within_seconds": 900,
+  "reviewer": null
+}
