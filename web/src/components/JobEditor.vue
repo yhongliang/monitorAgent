@@ -18,8 +18,6 @@ const thread = ref('')
 const socket = ref('')
 const detached = ref(false)
 const maxResumes = ref(4)
-const maxCards = ref(0)
-const reserve = ref(1)
 const review = ref(false)
 const reviewUrl = ref('')
 const reviewModel = ref('')
@@ -51,7 +49,7 @@ function save() {
     socket: mode.value === 'existing' && socket.value ? socket.value : null,
     allow_detached_resume: mode.value === 'existing' && detached.value,
     schedule: timing,
-    max_resumes: maxResumes.value, max_auto_resets: maxCards.value, reserve_reset_cards: reserve.value,
+    max_resumes: maxResumes.value,
     reviewer: review.value ? { url: reviewUrl.value, model: reviewModel.value, api_key_env: reviewEnv.value } : null,
   })
 }
@@ -92,12 +90,10 @@ function save() {
         </fieldset>
 
         <details v-if="!job" :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open">
-          <summary>续跑、重置卡和第三方模型</summary>
+          <summary>续跑和第三方模型</summary>
           <fieldset :disabled="busy" class="advanced">
             <div class="form-grid">
               <label><span>最大自动续跑次数</span><input v-model.number="maxResumes" type="number" min="0" max="30" required></label>
-              <label><span>重置卡兑换上限</span><input v-model.number="maxCards" type="number" min="0" max="20" required></label>
-              <label v-if="maxCards > 0"><span>至少保留的重置卡</span><input v-model.number="reserve" type="number" min="0" max="100" required></label>
               <label class="form-wide checkbox"><input v-model="review" type="checkbox"><span>启用第三方状态摘要</span></label>
               <template v-if="review">
                 <label class="form-wide"><span>Chat Completions HTTPS 地址</span><input v-model="reviewUrl" type="url" required placeholder="https://provider.example/v1/chat/completions"></label>

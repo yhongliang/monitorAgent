@@ -97,6 +97,8 @@ class JobInput(Input):
 
     @model_validator(mode="after")
     def validate_job(self):
+        if self.max_auto_resets:
+            raise ValueError("自动兑换重置卡已关闭")
         try:
             directory = Path(self.cwd).expanduser()
             if not directory.is_absolute() or not directory.is_dir():
@@ -120,4 +122,4 @@ class JobInput(Input):
         return self
 
     def monitor_config(self):
-        return self.model_dump(exclude={"title", "schedule"})
+        return self.model_dump(exclude={"title", "schedule", "max_auto_resets", "reserve_reset_cards"})

@@ -13,8 +13,6 @@ export interface Schedule {
 
 export interface Limits {
   max_resumes: number
-  max_auto_resets: number
-  reserve_reset_cards: number
 }
 
 export interface Job {
@@ -80,8 +78,7 @@ export interface Overview {
 
 const label: Record<string, string> = {
   title: '任务名称', cwd: '项目目录', prompt: '任务提示', thread_id: '会话 ID',
-  socket: '共享 socket', max_resumes: '续跑上限', max_auto_resets: '兑换上限',
-  reserve_reset_cards: '预留重置卡', schedule: '排期', at: '开始时间',
+  socket: '共享 socket', max_resumes: '续跑上限', schedule: '排期', at: '开始时间',
   duration_minutes: '预约窗口长度', timezone: '时区', url: '服务地址', model: '模型名', api_key_env: '环境变量名',
 }
 

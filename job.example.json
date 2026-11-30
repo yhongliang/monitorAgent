@@ -7,8 +7,5 @@
   "allow_detached_resume": false,
   "poll_seconds": 30,
   "max_resumes": 4,
-  "max_auto_resets": 0,
-  "reserve_reset_cards": 1,
-  "skip_card_within_seconds": 900,
   "reviewer": null
 }

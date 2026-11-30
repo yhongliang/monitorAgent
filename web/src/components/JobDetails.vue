@@ -65,7 +65,7 @@ const canPause = computed(() => !!props.job && ['scheduled', 'queued', 'monitori
           <dt>Codex 状态</dt><dd>{{ codexLabels[job.codex_state] }}</dd>
           <dt>会话 ID</dt><dd>{{ job.thread_id || '尚未分配' }}</dd>
           <dt>续跑次数</dt><dd>{{ job.resumes }} / {{ job.limits.max_resumes }}</dd>
-          <dt>重置卡兑换</dt><dd>{{ job.reset_count }} / {{ job.limits.max_auto_resets }}，预留 {{ job.limits.reserve_reset_cards }} 张</dd>
+          <dt v-if="job.reset_count">历史兑换</dt><dd v-if="job.reset_count">{{ job.reset_count }} 张</dd>
           <dt>第三方摘要</dt><dd>{{ job.reviewer_model || '未启用' }}</dd>
         </dl>
       </details>

@@ -67,9 +67,8 @@ def public_job(row):
     result = dict(row)
     config = json.loads(result.pop("config"))
     result["schedule"] = json.loads(result["schedule"])
-    result["limits"] = {key: config[key] for key in (
-        "max_resumes", "max_auto_resets", "reserve_reset_cards",
-    )}
+    result["limits"] = {"max_resumes": config["max_resumes"], "max_auto_resets": 0,
+                        "reserve_reset_cards": config.get("reserve_reset_cards", 1)}
     result["reviewer_model"] = (config.get("reviewer") or {}).get("model")
     result["source"] = "existing" if config.get("thread_id") else "new"
     for key in ("created_at", "updated_at", "next_start_at", "next_check_at", "window_end_at", "queued_at"):

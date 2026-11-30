@@ -12,7 +12,6 @@ import sys
 from threading import Event
 import time
 from typing import Callable
-import uuid
 
 from app_server import AppServer, ConnectionError, RpcError, ServerError
 from reviewer import review, validate_review
@@ -22,6 +21,7 @@ CONTINUE = (
     "请从当前会话的进度继续原任务。先检查工作区和已经完成的步骤，"
     "按原范围完成剩余任务并验证。遇到需要用户决定的事项时停止并报告。"
 )
+# Keep legacy card fields readable when loading existing local configurations.
 DEFAULTS = {
     "cwd": ".", "prompt": None, "thread_id": None, "continuation": CONTINUE,
     "socket": None, "allow_detached_resume": False, "poll_seconds": 30,
@@ -108,8 +108,7 @@ class State:
         self.path = path
         identity = {k: job[k] for k in ("cwd", "prompt", "thread_id", "socket")}
         fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-        self.data = {"fingerprint": fingerprint, "thread_id": job["thread_id"],
-                     "resumes": 0, "reset_requests": 0}
+        self.data = {"fingerprint": fingerprint, "thread_id": job["thread_id"], "resumes": 0}
         if path.exists():
             self.data = json.loads(path.read_text(encoding="utf-8"))
             if self.data["fingerprint"] != fingerprint:
@@ -188,68 +187,6 @@ def next_quota_delay(quota, now, poll):
     # The slower exhausted window controls recovery. Recheck at least every 15 minutes
     # because the account can also be reset manually.
     return min(900, max(5, max(resets) - now + 2)) if resets else poll
-
-
-def card_for_short_window(job, state, quota, now):
-    short, weekly = quota["short"], quota["weekly"]
-    if (
-        state.get("reset_requests", 0) >= job["max_auto_resets"]
-        or quota["allowed"] is not False
-        or quota["blocked_type"] not in (None, "rate_limit_reached")
-        or not quota["account"] or not short or not weekly
-        or short["usedPercent"] < 100 or not 0 <= weekly["usedPercent"] < 100
-        or type(short.get("resetsAt")) is not int
-        or short["resetsAt"] - now <= job["skip_card_within_seconds"]
-        or state.get("reset_window") == short["resetsAt"]
-    ):
-        return None
-    cards = quota["cards"]
-    count = cards.get("availableCount")
-    if type(count) is not int or count <= job["reserve_reset_cards"]:
-        return None
-    # When the service lists individual cards, choose the earliest eligible expiration.
-    items = cards.get("credits")
-    if items is not None:
-        eligible = [
-            card for card in items if card.get("status") == "available"
-            and card.get("resetType") == "codexRateLimits" and card.get("id")
-            and (card.get("expiresAt") is None or card["expiresAt"] > now)
-        ]
-        if not eligible:
-            return None
-        first = min(eligible, key=lambda card: card.get("expiresAt") or float("inf"))
-        return {"creditId": first["id"]}
-    return {}
-
-
-def redeem_if_allowed(server, job, state, quota, usage_limited, now, control=None):
-    pending = state.data.get("pending_reset")
-    if pending:
-        if pending["account"] != quota["account"] or not job["max_auto_resets"]:
-            raise ValueError("上次重置卡请求尚未确认，请核对账户与自动兑换配置")
-    else:
-        if not usage_limited:
-            return False
-        card = card_for_short_window(job, state.data, quota, now)
-        if card is None:
-            return False
-        pending = {"account": quota["account"], "params": card | {
-            "idempotencyKey": str(uuid.uuid4()),
-        }}
-        state.save(pending_reset=pending, reset_requests=state.data["reset_requests"] + 1,
-                   reset_window=quota["short"]["resetsAt"])
-    try:
-        result = server.call("account/rateLimitResetCredit/consume", pending["params"])["outcome"]
-    except RpcError as error:
-        if error.code in (-32001, -32603):
-            raise ConnectionError("重置卡结果暂未确认，将复用原幂等键") from error
-        raise
-    if result not in ("reset", "alreadyRedeemed", "nothingToReset", "noCredit"):
-        raise ValueError("重置卡兑换返回未知状态，请检查账户的兑换记录")
-    successes = state.data.get("reset_successes", 0) + (result in ("reset", "alreadyRedeemed"))
-    state.save(pending_reset=None, reset_successes=successes)
-    report(control, "reset", f"官方重置卡接口返回 {result}", outcome=result, reset_count=successes)
-    return True
 
 
 def read_thread(server, thread_id):
@@ -357,7 +294,19 @@ def supervise(server, job, state, control=None):
         if control and control.is_stopping() and not thread_id:
             return MONITOR_PAUSED
         if thread_id:
-            thread, turn = read_thread(server, thread_id)
+            expected = state.data.get("expected_turn")
+            try:
+                thread, turn = read_thread(server, thread_id)
+            except RpcError as error:
+                message = str(error)
+                rollout_pending = message.startswith("thread/read:") and (
+                    "no rollout found" in message or ("rollout at " in message and " is empty" in message)
+                )
+                if not (expected and rollout_pending and time.time() < state.data["expected_deadline"]):
+                    raise
+                # Acknowledgement can arrive before the first session entry is persisted.
+                time.sleep(2)
+                continue
             ensure_thread(thread, job["cwd"])
             status = thread["status"]["type"]
             if status == "active":
@@ -371,7 +320,6 @@ def supervise(server, job, state, control=None):
             if status not in ("idle", "notLoaded") or turn.get("status") == "inProgress":
                 raise ValueError("线程的运行状态需要人工检查")
             goal = goal_status(server, thread_id)
-            expected = state.data.get("expected_turn")
             if expected:
                 if turn.get("id") == expected or (turn and turn["id"] != state.data.get("previous_turn")):
                     state.save(expected_turn=None)
@@ -386,12 +334,9 @@ def supervise(server, job, state, control=None):
         if stopping and not (goal == "complete" or (turn.get("status") == "completed" and not goal)):
             return MONITOR_PAUSED
         if state.data.get("pending_reset"):
-            quota = limits(server)
-            bind_account(state, quota)
-            if control and control.is_stopping():
-                return MONITOR_PAUSED
-            redeem_if_allowed(server, job, state, quota, usage_limited, int(time.time()), control)
-            continue
+            announce(job, "manual_check", "旧版重置卡请求待核对，请查看账户用量记录。自动兑换已关闭",
+                     turn=turn, control=control)
+            return 2
         if goal in ("paused", "blocked", "budgetLimited"):
             announce(job, goal, f"Codex Goal 状态为 {goal}，监测已停止", turn=turn, control=control)
             return 2
@@ -421,8 +366,6 @@ def supervise(server, job, state, control=None):
         marker = turn.get("id") or ("goal" if usage_limited else None)
         if marker and state.data.get("limit_marker") != marker:
             state.save(limit_marker=marker, retry_after=now + 90)
-        if redeem_if_allowed(server, job, state, quota, usage_limited, now, control):
-            continue
         remaining_delay = state.data.get("retry_after", 0) - now if usage_limited else 0
         if not permits_work(quota) or remaining_delay > 0:
             notice = "verifying_quota" if permits_work(quota) else "waiting_for_quota"
@@ -502,6 +445,7 @@ def main():
             if args.command == "threads":
                 result = server.call("thread/list", {
                     "limit": 30, "archived": False, "currentAccountOnly": True,
+                    "sourceKinds": ["cli", "vscode", "exec", "appServer"],
                 })
                 output = [
                     {"id": t["id"], "name": t.get("name"), "cwd": t.get("cwd"),

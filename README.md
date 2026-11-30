@@ -60,8 +60,7 @@ python3 monitor.py status --socket .monitor-state/codex.sock --thread YOUR_THREA
 ## 额度和重置卡
 
 - 监测器按服务返回的 `resetsAt` 安排查询。短时窗和周时窗都要有余额，且服务明确允许普通用量，才会发送任务。如果服务只给百分比或返回 `allowed: null`，程序会等待确认。 [App Server 额度接口](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt) · [5 小时及周额度说明](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-work-and-codex)
-- `max_auto_resets` 默认是 `0`。显式设为 `1` 时，一个任务最多发起一次兑换。只在任务确实因额度中断、5 小时额度耗尽、周额度还有余额、卡数大于 `reserve_reset_cards`、且距自然刷新超过 `skip_card_within_seconds` 时才发起。示例预留一张卡，刷新前 15 分钟内等待自然恢复。兑换请求先落盘，重试同一次请求会复用官方幂等键。 [官方兑换接口](https://learn.chatgpt.com/docs/app-server#8-earned-rate-limit-resets-chatgpt)
-- 自动兑换使用账户已获赠的卡。付费购买需要用户在官方界面操作。建议同一账户同时只开一个带自动兑换的监测任务，以便准确保留余卡。 [账户重置说明](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex)
+- 自动兑换已关闭。网页和 CLI 只读取可用卡数，任务按实际额度等待自然刷新。旧配置中的兑换预算不参与执行。旧请求若有未确认结果，任务暂停待人工核对。 [账户重置说明](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex)
 
 ## 接入第三方线上模型
 
@@ -75,7 +74,7 @@ python3 monitor.py status --socket .monitor-state/codex.sock --thread YOUR_THREA
 }
 ```
 
-填写供应商文档中的 OpenAI 兼容 Chat Completions HTTPS 地址和模型名。供应商收到状态类型、最近回合状态以及适用的额度数字与刷新时间。项目路径、源代码、原始提示和会话内容保留在本机。第三方返回内容只进入日志，续跑和兑换由本地条件及官方接口决定。接口异常会写入日志，监测继续。
+填写供应商文档中的 OpenAI 兼容 Chat Completions HTTPS 地址和模型名。供应商收到状态类型、最近回合状态以及适用的额度数字与刷新时间。项目路径、源代码、原始提示和会话内容保留在本机。第三方返回内容只进入日志，续跑由本地条件及官方接口决定。接口异常会写入日志，监测继续。
 
 ## 验证与排错
 

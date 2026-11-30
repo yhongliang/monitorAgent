@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from app_server import ConnectionError, RpcError
+from app_server import RpcError
 from monitor import (
-    DEFAULTS, State, card_for_short_window, dispatch_turn, limits, load_job, lock_job, next_quota_delay,
-    permits_work, read_thread, redeem_if_allowed, supervise,
+    DEFAULTS, State, dispatch_turn, limits, load_job, lock_job, next_quota_delay,
+    permits_work, read_thread, supervise,
 )
 
 
@@ -46,26 +46,16 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(permits_work(self.quota(short=12, weekly=100, allowed=True)))
         self.assertTrue(permits_work(self.quota(short=12, allowed=True)))
 
-    def test_redeem_only_spare_card_when_weekly_quota_remains(self):
-        self.assertEqual(card_for_short_window(self.job, {}, self.quota(), NOW), {})
-        self.assertIsNone(card_for_short_window(self.job, {}, self.quota(cards=1), NOW))
-        self.assertIsNone(card_for_short_window(self.job, {}, self.quota(weekly=100), NOW))
-        self.assertIsNone(card_for_short_window(self.job, {}, self.quota(), NOW + 2400))
-        self.assertIsNone(card_for_short_window(self.job | {"max_auto_resets": 0},
-                                                {}, self.quota(), NOW))
-
-    def test_redeem_timeout_reuses_request_after_restart(self):
+    def test_legacy_pending_reset_waits_for_manual_review(self):
+        job = self.job | {"thread_id": None, "prompt": "尚未派发"}
+        state = State(self.path, job)
+        pending = {"account": "account", "params": {"idempotencyKey": "old-request"}}
+        state.save(pending_reset=pending)
         server = Mock()
-        server.call.side_effect = [ConnectionError("timeout"), {"outcome": "alreadyRedeemed"}]
-        with self.assertRaises(ConnectionError):
-            redeem_if_allowed(server, self.job, State(self.path, self.job), self.quota(), True, NOW)
-        state = State(self.path, self.job)
-        self.assertTrue(redeem_if_allowed(server, self.job, state,
-                                          self.quota(short=0, allowed=True), True, NOW))
-        first, second = server.call.call_args_list
-        self.assertEqual(first, second)
-        self.assertEqual(state.data["reset_requests"], 1)
-        self.assertIsNone(state.data["pending_reset"])
+        server.call.return_value = {"account": {"type": "chatgpt"}}
+        self.assertEqual(supervise(server, job, state), 2)
+        self.assertEqual(State(self.path, job).data["pending_reset"], pending)
+        server.call.assert_called_once_with("account/read", {"refreshToken": False})
 
     def test_ambiguous_dispatch_never_sends_a_duplicate(self):
         state = State(self.path, self.job)
@@ -113,7 +103,24 @@ class MonitorTest(unittest.TestCase):
         _, turn = read_thread(server, "thread")
         self.assertEqual(turn["id"], "latest")
 
-    def test_same_thread_resumes_only_after_confirmed_quota(self):
+    def test_waits_for_newly_acknowledged_rollout_to_be_persisted(self):
+        state = State(self.path, self.job)
+        state.save(expected_turn="acknowledged", expected_deadline=NOW + 120)
+        thread = {"id": "thread", "modelProvider": "openai", "cwd": str(self.cwd),
+                  "status": {"type": "idle"}}
+        server = Mock()
+        server.call.side_effect = [
+            {"account": {"type": "chatgpt"}},
+            RpcError("thread/read", {"code": -32603, "message": "rollout at session.jsonl is empty"}),
+            {"thread": thread}, {"data": [{"id": "acknowledged", "status": "completed"}]}, {"goal": None},
+        ]
+        with patch("monitor.time.time", return_value=NOW), patch("monitor.time.sleep") as sleep:
+            self.assertEqual(supervise(server, self.job, state), 0)
+        sleep.assert_called_once_with(2)
+        self.assertNotIn("turn/start", [call.args[0] for call in server.call.call_args_list])
+        self.assertTrue(State(self.path, self.job).data["finished"])
+
+    def test_legacy_card_budget_waits_for_natural_quota_and_resumes_same_thread(self):
         server = Mock()
         sent = []
         reads = 0
@@ -135,7 +142,7 @@ class MonitorTest(unittest.TestCase):
             if method == "account/rateLimits/read":
                 reads += 1
                 if reads == 1:
-                    return rate_limits(weekly=100)
+                    return rate_limits()
                 return rate_limits(short=0, allowed=True)
             if method == "turn/start":
                 self.assertGreaterEqual(reads, 2)

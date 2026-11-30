@@ -44,7 +44,7 @@ function remaining(used: number) {
           </template>
           <template v-else>
             <strong>{{ metric.cards == null ? '—' : metric.cards + ' 张' }}</strong>
-            <span class="muted">由任务设置自动兑换</span>
+            <span class="muted">自动兑换已关闭</span>
           </template>
         </div>
         <progress v-if="metric.percent" :aria-label="metric.label + '剩余比例'" :value="metric.window ? remaining(metric.window.usedPercent) : 0" max="100" />
