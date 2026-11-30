@@ -11,13 +11,14 @@
 - [实施计划](docs/implementation-plan.md)
 - [技术说明和服务器准备清单](docs/architecture.md)
 - [安装、操作、备份和排错](docs/operations.md)
+- [Codex 对话编排和第三方模型设计](docs/chat-orchestration.md)
 
 ## 选择运行方式
 
 | 方式 | 适用情况 | 做法 |
 | --- | --- | --- |
 | Codex 原生 Goal | 已在 Codex 里开始长任务，想先用内置能力 | 用 `/goal` 给出目标和验收标准。账户界面的 **Allow your assistant to use resets** 可授权 Codex 在满足条件时使用已有重置卡。 [Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) · [重置卡规则](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) |
-| 本仓库的本地监测器 | 要按实际刷新时间继续同一线程，有日志和可配置的重置卡预算 | 让监测器新建并管理线程，或让它接入与现有会话相同的 App Server。 [App Server](https://learn.chatgpt.com/docs/app-server) |
+| 本仓库的本地监测器 | 要按实际刷新时间继续同一线程，并查看任务事件 | 让监测器新建并管理线程，或让它接入与现有会话相同的 App Server。 [App Server](https://learn.chatgpt.com/docs/app-server) |
 | 独立 API 执行器 | 需要另一家模型直接接手编程，并愿意使用其独立的计费和任务状态 | 用另一执行器读写经过审查的任务交接文件。本项目接入第三方模型做状态报告，代码执行仍由 Codex 完成。 |
 
 ## 从另一台电脑使用
