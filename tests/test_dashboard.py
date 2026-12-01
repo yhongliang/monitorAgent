@@ -1,10 +1,12 @@
 from datetime import datetime
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 import time
 import unittest
 from unittest.mock import Mock
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -32,6 +34,23 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(active, (stamp("2026-11-30T23:00"), stamp("2026-12-01T07:00")))
         future = next_window(schedule, stamp("2026-12-01T07:00"))
         self.assertEqual(future, (stamp("2026-12-01T23:00"), stamp("2026-12-02T07:00")))
+
+    def test_continuous_quota_wait_recovers_without_replaying_ambiguous_dispatch(self):
+        self.store.initialize()
+        now = stamp("2026-11-30T22:00")
+        job = self.store.create(JobInput(**self.data, resume_until_complete=True), now)["id"]
+        self.store.action(job, "start", now)
+        self.assertEqual(self.store.claim(now)[0], job)
+        self.store.progress(job, now, "waiting_for_quota", "wait", {"thread_id": "known"})
+        checkpoint = self.store.directory / "jobs" / ".monitor-state" / f"{job}.local.json.json"
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_text(json.dumps({"thread_id": "known", "dispatch": None}), encoding="utf-8")
+        self.store.recover(now + 5)
+        self.assertEqual(self.store.claim(now + 5)[0], job)
+        checkpoint.write_text(json.dumps({"thread_id": "known", "dispatch": {"previous_turn": "prior"}}), encoding="utf-8")
+        self.store.recover(now + 10)
+        self.assertEqual(self.store.job(job)["monitor_state"], "attention")
+        self.assertIsNone(self.store.claim(now + 10))
 
     def test_scheduler_recovers_queued_work_but_marks_in_flight_for_review(self):
         self.store.initialize()
@@ -117,6 +136,35 @@ class DashboardTest(unittest.TestCase):
 
         with TestClient(app, base_url="http://127.0.0.1") as client:
             self.assertEqual(client.get("/api/jobs").json()[0]["monitor_state"], "paused")
+
+    def test_existing_job_requires_a_session_id_instead_of_a_project_path(self):
+        app = create_app(self.store.directory, start_scheduler=False)
+        data = self.data | {"prompt": None, "allow_detached_resume": True}
+        thread_id = uuid4()
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            invalid = client.post("/api/jobs", json=data | {"thread_id": str(self.root)})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertEqual(invalid.json()["detail"][0]["loc"], ["body", "thread_id"])
+            self.assertEqual(client.get("/api/jobs").json(), [])
+
+            saved = client.post("/api/jobs", json=data | {"thread_id": str(thread_id).upper()})
+            self.assertEqual(saved.status_code, 201)
+            self.assertEqual(saved.json()["thread_id"], str(thread_id))
+
+    def test_retry_request_is_passed_only_for_the_matching_queue_entry(self):
+        app = create_app(self.store.directory, start_scheduler=False)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            job = client.post("/api/jobs", json=self.data).json()["id"]
+            path = f"/api/jobs/{job}/actions/start"
+            payload = {"retry_interrupted_turn": str(uuid4())}
+            self.assertEqual(client.post(path, json=payload).status_code, 409)
+            self.store.progress(job, time.time(), "running", "Startup", {"thread_id": str(uuid4())})
+            self.store.finish(job, time.time(), "attention", "Interrupted")
+            self.assertEqual(client.post(path, json=payload).status_code, 200)
+            self.assertEqual(self.store.claim(time.time())[1]["retry_interrupted_turn"], payload["retry_interrupted_turn"])
+            self.store.finish(job, time.time(), "attention", "Interrupted")
+            self.assertEqual(client.post(path, json={}).status_code, 200)
+            self.assertNotIn("retry_interrupted_turn", self.store.claim(time.time())[1])
 
     def test_http_queue_pause_and_resume_with_isolated_runner(self):
         in_turn = Event()

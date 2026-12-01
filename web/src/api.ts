@@ -13,6 +13,7 @@ export interface Schedule {
 
 export interface Limits {
   max_resumes: number
+  resume_until_complete?: boolean
 }
 
 export interface Job {
@@ -82,10 +83,10 @@ const label: Record<string, string> = {
   duration_minutes: '预约窗口长度', timezone: '时区', url: '服务地址', model: '模型名', api_key_env: '环境变量名',
 }
 
-async function request<T>(path: string, method = 'GET', body?: object): Promise<T> {
+async function request<T>(path: string, method = 'GET', body?: object, timeout = 10000): Promise<T> {
   const response = await fetch('/api' + path, {
     method,
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeout),
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   })
@@ -111,4 +112,144 @@ export const api = {
   create: (job: JobInput) => request<Job>('/jobs', 'POST', job),
   action: (id: string, action: Action) => request<Job>('/jobs/' + id + '/actions/' + action, 'POST', {}),
   schedule: (id: string, schedule: Schedule) => request<Job>('/jobs/' + id + '/schedule', 'PATCH', schedule),
+}
+
+export interface Project {
+  id: string
+  cwd: string
+  name: string
+  threads_checked_at: string | null
+  threads: { id: string; name: string; status: string; branch: string | null; updated_at: number | null }[]
+}
+
+export interface DocumentSelection {
+  id: string
+  path: string
+  first_line: number
+  last_line: number
+  sha256: string
+}
+
+export interface DocumentPreview {
+  path: string
+  content: string
+  line_count: number
+  sha256: string
+}
+
+export interface PlanItem {
+  id: string
+  title: string
+  requirement: string
+  mode: 'exclude' | 'observe' | 'execute'
+  thread_id: string | null
+  acceptance: string
+  max_resumes: number
+  depends_on: string[]
+  document_ids: string[]
+  checks: string[][]
+}
+
+export interface PlanRequest {
+  request: string
+  thread_id: string | null
+  documents: DocumentSelection[]
+}
+
+export interface Proposal {
+  schedule: Schedule
+  items: PlanItem[]
+  new_document: { path: string; content: string } | null
+  continuous: boolean
+}
+
+export interface DraftInput extends PlanRequest, Proposal { version: number }
+export interface Draft extends DraftInput {
+  id: string
+  updated_at: string
+  documents: (DocumentSelection & { excerpt: string })[]
+  window: { start: string; end: string } | null
+}
+
+export type DocumentVersions = Record<string, 'current' | 'changed' | 'unavailable'>
+
+export type AcceptanceResult = 'passed' | 'failed'
+export interface PlanRunItem {
+  item_id: string
+  job_id: string | null
+  title: string
+  mode: 'observe' | 'execute'
+  thread_id: string | null
+  monitor_state: MonitorState | null
+  codex_state: CodexState | null
+  acceptance: string
+  acceptance_result: AcceptanceResult | null
+  acceptance_evidence: string | null
+  verification_result: AcceptanceResult | 'manual' | 'error' | null
+  verification_evidence: string | null
+  report_path: string | null
+  blocking_items: string[]
+  document_issues: { path: string; reason: 'changed' | 'unavailable' | 'unsafe' }[]
+  observation: { status: string; turn_id: string | null; turn_status: string | null; checked_at: string } | null
+  timezone: string | null
+  next_start_at: string | null
+  next_check_at: string | null
+}
+
+export interface PlanRun {
+  id: string
+  version: number
+  created_at: string
+  items: PlanRunItem[]
+}
+
+const orchestration = '/orchestration'
+const projectApi = (id: string) => `${orchestration}/projects/${id}`
+const planRunApi = (project: string, run: string, item: string) => `${projectApi(project)}/runs/${run}/items/${item}`
+
+export const plansApi = {
+  projects: () => request<Project[]>(`${orchestration}/projects`),
+  discover: () => request<Project[]>(`${orchestration}/discover`, 'POST', {}, 60000),
+  register: (cwd: string) => request<Project>(`${orchestration}/projects`, 'POST', { cwd }),
+  documents: (id: string) => request<string[]>(`${projectApi(id)}/documents`),
+  preview: (id: string, path: string) => request<DocumentPreview>(`${projectApi(id)}/document?${new URLSearchParams({ path })}`),
+  drafts: (id: string) => request<Draft[]>(`${projectApi(id)}/drafts`),
+  save: (id: string, draft: DraftInput, draftId: string | null) => draftId
+    ? request<Draft>(`${projectApi(id)}/drafts/${draftId}`, 'PUT', draft)
+    : request<Draft>(`${projectApi(id)}/drafts`, 'POST', draft),
+  versions: (id: string, draftId: string) => request<DocumentVersions>(`${projectApi(id)}/drafts/${draftId}/documents`),
+  planner: () => request<{ available: boolean; issue: string | null }>(`${orchestration}/planner`),
+  generate: (id: string, data: PlanRequest) => request<Proposal>(`${projectApi(id)}/generate`, 'POST', data, 25000),
+  runs: (project: string, draft: string) => request<PlanRun[]>(`${projectApi(project)}/drafts/${draft}/runs`),
+  submit: (project: string, draft: string, version: number) => request<PlanRun>(`${projectApi(project)}/drafts/${draft}/runs`, 'POST', { version }),
+  accept: (project: string, run: string, item: string, result: AcceptanceResult, evidence: string) =>
+    request<PlanRun>(`${planRunApi(project, run, item)}/acceptance`, 'POST', { result, evidence }),
+  resolveDocuments: (project: string, run: string, item: string, use_frozen: boolean) =>
+    request<PlanRun>(`${planRunApi(project, run, item)}/documents`, 'POST', { use_frozen }),
+  observe: (project: string, run: string, item: string) => request<PlanRun>(`${planRunApi(project, run, item)}/observe`, 'POST', {}, 55000),
+  reportUrl: (project: string, run: string, item: string) => `/api${planRunApi(project, run, item)}/report`,
+}
+
+export interface GuardCandidate { id: string; title: string; cwd: string }
+export interface SessionGuard {
+  thread_id: string
+  title: string
+  cwd: string
+  enabled: boolean
+  uncertain: boolean
+  status: 'connecting' | 'running' | 'quota' | 'goal_ready' | 'confirming' | 'finished' | 'attention' | 'stopped'
+  detail: string
+  turn_id: string | null
+  resumes: number
+  next_check_at: string | null
+  reset_at: string | null
+  updated_at: string
+}
+
+export const guardApi = {
+  candidates: () => request<GuardCandidate[]>('/session-guards/candidates', 'GET', undefined, 55000),
+  list: () => request<SessionGuard[]>('/session-guards'),
+  start: (thread_id: string) => request<SessionGuard>('/session-guards', 'POST', { thread_id }, 55000),
+  stop: (id: string) => request<{stopped: boolean}>(`/session-guards/${id}/stop`, 'POST', {}),
+  reconcile: (id: string) => request<{ checked: boolean }>(`/session-guards/${id}/reconcile`, 'POST', {}, 20000),
 }

@@ -8,7 +8,9 @@ from threading import Event, Thread
 import time
 
 from app_server import AppServer
+from dashboard.plan_runs import DocumentConflict, verify_documents
 from dashboard.store import Store
+from dashboard.verification import verify_stage
 from monitor import MONITOR_PAUSED, RunControl, limits, quota_summary, run_job
 
 
@@ -70,6 +72,8 @@ class Scheduler:
                 control = RunControl(
                     lambda kind, message, data: self.observe(job_id, kind, message, data),
                     should_stop=lambda: self.store.should_stop(job_id, time.time()),
+                    before_dispatch=lambda: verify_documents(self.store, job_id, config["cwd"]),
+                    retry_interrupted_turn=config.pop("retry_interrupted_turn", None),
                 )
                 worker = Thread(target=self.run, args=(job_id, config, control),
                                 name="dashboard-monitor", daemon=True)
@@ -109,6 +113,8 @@ class Scheduler:
         return path
 
     def run(self, job_id, config, control):
+        document_issues = None
+        verification = None
         try:
             path = self.write_config(job_id, config)
             code = self.runner(self.executable, path, control)
@@ -117,12 +123,18 @@ class Scheduler:
                 2: ("attention", "需要检查 Codex 会话"),
                 MONITOR_PAUSED: ("paused", "已暂停自动派发，已保留任务进度"),
             }.get(code, ("error", f"监测器退出，退出码 {code}"))
+            if code == 0:
+                verification = verify_stage(self.store, job_id, config["cwd"], control)
+        except DocumentConflict as error:
+            status, message = "attention", str(error)
+            document_issues = error.issues
         except Exception as error:
             logger.exception("任务监测失败")
             status = "attention" if "派发结果未确认" in str(error) else "error"
             message = str(error)[:500] or "监测器异常结束"
         try:
-            self.store.finish(job_id, time.time(), status, message)
+            self.store.finish(job_id, time.time(), status, message, document_issues=document_issues,
+                              verification=verification)
         finally:
             self.notify()
 

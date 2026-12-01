@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 from app_server import RpcError
 from monitor import (
-    DEFAULTS, State, dispatch_turn, limits, load_job, lock_job, next_quota_delay,
-    permits_work, read_thread, supervise,
+    DEFAULTS, RunControl, State, dispatch_turn, limits, load_job, lock_job, next_quota_delay,
+    permits_work, quota_reset_at, read_thread, supervise,
 )
 
 
@@ -45,6 +45,32 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(permits_work(self.quota(short=12, allowed=None)))
         self.assertFalse(permits_work(self.quota(short=12, weekly=100, allowed=True)))
         self.assertTrue(permits_work(self.quota(short=12, allowed=True)))
+
+    def test_quota_reset_uses_later_blocking_window_only(self):
+        quota = self.quota()
+        self.assertEqual(quota_reset_at(quota, NOW), NOW + 3000)
+        quota["weekly"]["usedPercent"] = 100
+        self.assertEqual(quota_reset_at(quota, NOW), NOW + 5000)
+        quota["weekly"]["resetsAt"] = NOW + 2000
+        self.assertEqual(quota_reset_at(quota, NOW), NOW + 3000)
+
+    def test_continuous_mode_resumes_after_legacy_count_limit(self):
+        job = self.job | {"resume_until_complete": True, "max_resumes": 0}
+        state = State(self.path, job)
+        state.save(resumes=35, limit_marker="previous", retry_after=NOW - 1)
+        thread = {"id": "thread", "modelProvider": "openai", "cwd": str(self.cwd), "status": {"type": "idle"}}
+        failed = {"id": "previous", "status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}}
+        completed = {"id": "resumed", "status": "completed"}
+        server = Mock()
+        server.call.side_effect = [
+            {"account": {"type": "chatgpt"}}, {"thread": thread}, {"data": [failed]}, {"goal": None},
+            rate_limits(short=0, allowed=True), {"thread": thread}, {"thread": thread}, {"data": [failed]},
+            {"goal": None}, {"turn": completed}, {"thread": thread}, {"data": [completed]}, {"goal": None},
+        ]
+        with patch("monitor.time.time", return_value=NOW):
+            self.assertEqual(supervise(server, job, state), 0)
+        self.assertEqual(state.data["resumes"], 36)
+        self.assertEqual([call.args[0] for call in server.call.call_args_list].count("turn/start"), 1)
 
     def test_legacy_pending_reset_waits_for_manual_review(self):
         job = self.job | {"thread_id": None, "prompt": "尚未派发"}
@@ -119,6 +145,54 @@ class MonitorTest(unittest.TestCase):
         sleep.assert_called_once_with(2)
         self.assertNotIn("turn/start", [call.args[0] for call in server.call.call_args_list])
         self.assertTrue(State(self.path, self.job).data["finished"])
+
+    def test_quota_system_error_resumes_without_exiting_during_startup_sync(self):
+        state = State(self.path, self.job)
+        state.save(limit_marker="prior", retry_after=NOW - 1)
+        thread = {"id": "thread", "modelProvider": "openai", "cwd": str(self.cwd)}
+        quota_error = thread | {"status": {"type": "systemError"}}
+        idle = thread | {"status": {"type": "idle"}}
+        failed = {"id": "prior", "status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}}
+        acknowledged = {"id": "resumed", "status": "inProgress"}
+        server = Mock(last_completed_turn_id=None)
+        server.call.side_effect = [
+            {"account": {"type": "chatgpt"}}, {"thread": quota_error}, {"data": [failed]}, {"goal": None},
+            rate_limits(short=0, allowed=True), {"thread": idle}, {"thread": quota_error}, {"data": [failed]},
+            {"goal": None}, {"turn": acknowledged},
+            {"thread": idle}, {"data": [acknowledged | {"status": "interrupted"}]},
+            {"thread": idle}, {"data": [acknowledged]},
+            {"thread": idle}, {"data": [acknowledged | {"status": "completed"}]}, {"goal": None},
+        ]
+        with patch("monitor.time.time", return_value=NOW), patch("monitor.time.sleep") as sleep:
+            self.assertEqual(supervise(server, self.job, state), 0)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(2,), (2,)])
+        self.assertEqual(state.data["resumes"], 1)
+        self.assertEqual([call.args[0] for call in server.call.call_args_list].count("turn/start"), 1)
+
+    def test_explicit_retry_applies_only_to_the_requested_interrupted_turn(self):
+        for requested in (None, "older", "aborted"):
+            with self.subTest(requested=requested):
+                job = self.job | {"prompt": "original", "thread_id": None}
+                state = State(self.cwd / f"{requested}.json", job)
+                state.save(thread_id="thread", resumes=1)
+                thread = {"id": "thread", "modelProvider": "openai", "cwd": str(self.cwd),
+                          "status": {"type": "idle"}}
+                interrupted = {"id": "aborted", "status": "interrupted"}
+                completed = {"id": "recovered", "status": "completed"}
+                server = Mock()
+                calls = [{"account": {"type": "chatgpt"}}, {"thread": thread}, {"data": [interrupted]},
+                         {"goal": None}]
+                if requested == "aborted":
+                    calls += [rate_limits(short=0, allowed=True), {"thread": thread}, {"thread": thread},
+                              {"data": [interrupted]}, {"goal": None}, {"turn": completed},
+                              {"thread": thread}, {"data": [completed]}, {"goal": None}]
+                server.call.side_effect = calls
+                control = RunControl(Mock(), retry_interrupted_turn=requested)
+                self.assertEqual(supervise(server, job, state, control), 0 if requested == "aborted" else 2)
+                sent = [call.args[1] for call in server.call.call_args_list if call.args[0] == "turn/start"]
+                self.assertEqual(len(sent), int(requested == "aborted"))
+                if sent:
+                    self.assertEqual(sent[0]["input"][0]["text"], self.job["continuation"])
 
     def test_legacy_card_budget_waits_for_natural_quota_and_resumes_same_thread(self):
         server = Mock()

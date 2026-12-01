@@ -6,6 +6,8 @@ import type { Action, Job, JobEvent, JobInput, Overview, Schedule } from './api'
 import JobDetails from './components/JobDetails.vue'
 import JobEditor from './components/JobEditor.vue'
 import JobList from './components/JobList.vue'
+import Orchestration from './components/Orchestration.vue'
+import SessionGuards from './components/SessionGuards.vue'
 import QuotaSummary from './components/QuotaSummary.vue'
 
 const overview = ref<Overview | null>(null)
@@ -23,6 +25,9 @@ const editorError = ref('')
 const feedback = ref('')
 const actionError = ref('')
 const editor = ref<'create' | 'edit' | null>(null)
+const section = ref<'jobs' | 'orchestration' | 'guards'>('jobs')
+const orchestrationOpened = ref(false)
+const guardsOpened = ref(false)
 let polling: ReturnType<typeof setInterval> | undefined
 let eventVersion = 0
 
@@ -136,6 +141,13 @@ async function runAction(action: Action) {
     busy.value = false
   }
 }
+
+function openPlanJob(id: string) {
+  selected.value = id
+  section.value = 'jobs'
+  window.scrollTo(0, 0)
+  void refresh()
+}
 </script>
 
 <template>
@@ -149,6 +161,12 @@ async function runAction(action: Action) {
     </div>
   </header>
   <main>
+    <nav class="console-nav" aria-label="控制台功能">
+      <button type="button" class="button" :aria-current="section === 'jobs' ? 'page' : undefined" @click="section = 'jobs'">任务监测</button>
+      <button type="button" class="button" :aria-current="section === 'guards' ? 'page' : undefined" @click="guardsOpened = true; section = 'guards'">会话守护</button>
+      <button type="button" class="button" :aria-current="section === 'orchestration' ? 'page' : undefined" @click="orchestrationOpened = true; section = 'orchestration'">对话编排</button>
+    </nav>
+    <div v-show="section === 'jobs'">
     <div class="page-heading">
       <div><h1>任务监测</h1><p>管理任务、排期和 Codex 额度。</p></div>
       <button type="button" class="button primary create-button" :disabled="!online || busy" @click="showEditor('create')"><Plus :size="22" aria-hidden="true" />新建任务</button>
@@ -163,6 +181,9 @@ async function runAction(action: Action) {
       <JobList :jobs="jobs" :selected="selected" :loading="loading" :online="online" @select="selected = $event" @create="showEditor('create')" />
       <JobDetails :job="job" :events="events" :event-error="eventError" :busy="busy" :online="online" @action="runAction" @edit="showEditor('edit')" />
     </div>
+    </div>
+    <div v-if="orchestrationOpened" v-show="section === 'orchestration'"><Orchestration @open-job="openPlanJob" /></div>
+    <div v-if="guardsOpened" v-show="section === 'guards'"><SessionGuards /></div>
   </main>
   <JobEditor v-if="editor" :job="editor === 'edit' ? job : null" :busy="busy" :error="editorError"
              @close="editor = null" @create="saveTask" @schedule="saveSchedule" />

@@ -25,7 +25,7 @@ CONTINUE = (
 DEFAULTS = {
     "cwd": ".", "prompt": None, "thread_id": None, "continuation": CONTINUE,
     "socket": None, "allow_detached_resume": False, "poll_seconds": 30,
-    "max_resumes": 4, "max_auto_resets": 0, "reserve_reset_cards": 1,
+    "max_resumes": 4, "resume_until_complete": False, "max_auto_resets": 0, "reserve_reset_cards": 1,
     "skip_card_within_seconds": 900, "reviewer": None,
 }
 RUN_OPTIONS = {"approvalPolicy": "never", "sandbox": "workspace-write"}
@@ -35,10 +35,13 @@ MONITOR_PAUSED = 75
 class RunControl:
     """Communicate with a supervising service without changing the CLI workflow."""
 
-    def __init__(self, observe: Callable[[str, str, dict], None], should_stop=None):
+    def __init__(self, observe: Callable[[str, str, dict], None], should_stop=None, before_dispatch=None,
+                 retry_interrupted_turn=None):
         self.observe = observe
         self.stop = Event()
         self.should_stop = should_stop
+        self.before_dispatch = before_dispatch
+        self.retry_interrupted_turn = retry_interrupted_turn
 
     def is_stopping(self):
         return self.stop.is_set() or (self.should_stop is not None and self.should_stop())
@@ -63,6 +66,8 @@ def load_job(path):
         raise ValueError("prompt 与 thread_id 必须且只能配置一个")
     if type(job["allow_detached_resume"]) is not bool:
         raise ValueError("allow_detached_resume 必须是布尔值")
+    if type(job["resume_until_complete"]) is not bool:
+        raise ValueError("resume_until_complete 必须是布尔值")
     if job["thread_id"] and not (job["socket"] or job["allow_detached_resume"]):
         raise ValueError("接管现有线程需要 socket，已关闭的线程可显式使用 allow_detached_resume")
     for key in ("poll_seconds", "max_resumes", "max_auto_resets",
@@ -178,15 +183,20 @@ def bind_account(state, quota):
         state.save(account=account)
 
 
-def next_quota_delay(quota, now, poll):
+def quota_reset_at(quota, now):
     resets = [
         window["resetsAt"] for window in (quota["short"], quota["weekly"])
         if window and window["usedPercent"] >= 100
         and type(window.get("resetsAt")) is int and window["resetsAt"] > now
     ]
+    return max(resets, default=None)
+
+
+def next_quota_delay(quota, now, poll):
+    reset = quota_reset_at(quota, now)
     # The slower exhausted window controls recovery. Recheck at least every 15 minutes
     # because the account can also be reset manually.
-    return min(900, max(5, max(resets) - now + 2)) if resets else poll
+    return min(900, max(5, reset - now + 2)) if reset is not None else poll
 
 
 def read_thread(server, thread_id):
@@ -224,15 +234,19 @@ def goal_status(server, thread_id):
     return goal["status"] if goal else None
 
 
-def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=False, control=None):
+def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=False, control=None,
+                  retry_interrupted=False):
     initial = not previous_turn and goal != "usageLimited"
     if not fresh:
         options = {"threadId": thread_id, "cwd": job["cwd"]}
         thread = server.call("thread/resume", options | RUN_OPTIONS | {"excludeTurns": True})["thread"]
         ensure_thread(thread, job["cwd"])
         current, latest = read_thread(server, thread_id)
-        if (current["status"]["type"] != "idle" or latest.get("id") != previous_turn
-                or goal_status(server, thread_id) != goal):
+        status = current["status"]["type"]
+        quota_error = status == "systemError" and (goal == "usageLimited" or usage_interrupted(latest))
+        if ((status != "idle" and not quota_error) or latest.get("id") != previous_turn
+                or goal_status(server, thread_id) != goal
+                or (retry_interrupted and latest.get("status") != "interrupted")):
             raise ConnectionError("线程状态已变化，将重新读取")
     if control and control.is_stopping():
         return False
@@ -291,6 +305,7 @@ def supervise(server, job, state, control=None):
     while True:
         turn = {}
         goal = None
+        status = None
         if control and control.is_stopping() and not thread_id:
             return MONITOR_PAUSED
         if thread_id:
@@ -317,19 +332,30 @@ def supervise(server, job, state, control=None):
                     last_notice = notice
                 time.sleep(job["poll_seconds"])
                 continue
-            if status not in ("idle", "notLoaded") or turn.get("status") == "inProgress":
-                raise ValueError("线程的运行状态需要人工检查")
-            goal = goal_status(server, thread_id)
             if expected:
-                if turn.get("id") == expected or (turn and turn["id"] != state.data.get("previous_turn")):
+                deadline = state.data["expected_deadline"]
+                turn_status = turn.get("status")
+                if (
+                    turn_status == "inProgress"
+                    or (turn.get("id") == expected and turn_status == "interrupted"
+                        and server.last_completed_turn_id != expected)
+                ) and time.time() < deadline:
+                    time.sleep(2)
+                    continue
+                legacy_newer_turn = not job.get("resume_until_complete") and turn and turn["id"] != state.data.get("previous_turn")
+                if turn.get("id") == expected or legacy_newer_turn:
                     state.save(expected_turn=None)
-                elif time.time() < state.data["expected_deadline"]:
+                elif time.time() < deadline:
                     time.sleep(job["poll_seconds"])
                     continue
                 else:
                     raise ValueError("无法确认上一回合的结果，请检查会话")
+            goal = goal_status(server, thread_id)
 
         usage_limited = goal == "usageLimited" or (goal is None and usage_interrupted(turn))
+        if (status not in (None, "idle", "notLoaded") and not (status == "systemError" and usage_limited)
+                or turn.get("status") == "inProgress"):
+            raise ValueError("线程的运行状态需要人工检查")
         stopping = control and control.is_stopping()
         if stopping and not (goal == "complete" or (turn.get("status") == "completed" and not goal)):
             return MONITOR_PAUSED
@@ -351,10 +377,16 @@ def supervise(server, job, state, control=None):
                 last_notice = "goal"
             time.sleep(job["poll_seconds"])
             continue
-        if not usage_limited and (turn or not job["prompt"]):
-            announce(job, "manual_check", "任务需要人工检查，监测已停止", turn=turn, control=control)
+        retry_interrupted = bool(control and control.retry_interrupted_turn and goal is None
+                                 and turn.get("status") == "interrupted"
+                                 and turn.get("id") == control.retry_interrupted_turn)
+        if not (usage_limited or retry_interrupted) and (turn or not job["prompt"]):
+            message = ("最近的回合已中断，Codex 未报告额度耗尽。请在原会话核对"
+                       if turn.get("status") == "interrupted" else "任务需要人工检查，监测已停止")
+            announce(job, "manual_check", message, turn=turn, control=control)
             return 2
-        if usage_limited and state.data["resumes"] >= job["max_resumes"]:
+        if ((usage_limited or retry_interrupted) and not job.get("resume_until_complete")
+                and state.data["resumes"] >= job["max_resumes"]):
             announce(job, "resume_limit", "已达到本任务的自动续跑次数上限", turn=turn, control=control)
             return 2
 
@@ -374,7 +406,8 @@ def supervise(server, job, state, control=None):
                 delay = min(delay, max(5, remaining_delay))
             if last_notice != notice:
                 announce(job, notice, f"等候额度确认 {json.dumps(quota_summary(quota), ensure_ascii=False)}",
-                         quota=quota, turn=turn, control=control, next_check_at=now + delay)
+                         quota=quota, turn=turn, control=control, next_check_at=now + delay,
+                         reset_at=quota_reset_at(quota, now))
                 last_notice = notice
             elif control:
                 control.observe("quota_check", "额度已复查", {"quota": quota_summary(quota),
@@ -387,12 +420,15 @@ def supervise(server, job, state, control=None):
 
         fresh = not thread_id
         if fresh:
+            if control and control.before_dispatch:
+                control.before_dispatch()
             thread = server.call("thread/start", RUN_OPTIONS | {"cwd": job["cwd"]})["thread"]
             ensure_thread(thread, job["cwd"])
             thread_id = thread["id"]
         if control and control.is_stopping():
             return MONITOR_PAUSED
-        if not dispatch_turn(server, job, state, thread_id, turn.get("id"), goal, fresh=fresh, control=control):
+        if not dispatch_turn(server, job, state, thread_id, turn.get("id"), goal, fresh=fresh, control=control,
+                             retry_interrupted=retry_interrupted):
             return MONITOR_PAUSED
         last_notice = None
 

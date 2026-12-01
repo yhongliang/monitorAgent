@@ -16,6 +16,9 @@ export const eventLabels: Record<string, string> = {
   waiting_for_quota: '等待额度', verifying_quota: '确认额度', review: '模型摘要', reset: '重置卡',
   completed: '已完成', finished: '监测结果', reconnecting: '重新连接', window_closed: '时段结束',
   window_missed: '错过排期', interrupted: '服务重启', manual_check: '待核对', resume_limit: '续跑上限',
+  plan_submitted: '计划提交', acceptance: '验收', document_changed: '文档变更',
+  document_frozen: '沿用冻结片段', document_recheck: '重新核对文档',
+  verification: '自动验收', resumed_after_restart: '恢复额度等待',
 }
 
 export const tone: Record<string, string> = {

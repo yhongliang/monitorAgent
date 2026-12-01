@@ -2,14 +2,15 @@
 import type { Schedule } from '../api'
 
 const model = defineModel<Schedule>({ required: true })
+defineProps<{ planning?: boolean }>()
 </script>
 
 <template>
   <div class="form-grid">
     <label>
-      <span>监测方式</span>
+      <span>{{ planning ? '计划执行时机' : '监测方式' }}</span>
       <select v-model="model.mode">
-        <option value="manual">手动启动</option>
+        <option value="manual">{{ planning ? '待指定' : '手动启动' }}</option>
         <option value="once">预约一次</option>
         <option value="daily">每日时间窗口</option>
       </select>

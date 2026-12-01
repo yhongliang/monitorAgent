@@ -29,9 +29,13 @@ class AppServer:
         self.socket = socket
         self.messages = queue.Queue()
         self.request_id = 0
+        self.last_completed_turn_id = None
         self.write_lock = threading.Lock()
         self.transport_errors = (OSError, ValueError)
-        self.env = {key: value for key, value in os.environ.items() if key != private_env}
+        private_names = {os.path.normcase(name) for name in (
+            private_env, "MONITOR_PLANNER_API_KEY", os.environ.get("MONITOR_PLANNER_API_KEY_ENV"),
+        ) if name}
+        self.env = {key: value for key, value in os.environ.items() if os.path.normcase(key) not in private_names}
 
     def __enter__(self):
         if self.socket:
@@ -90,7 +94,14 @@ class AppServer:
                     message = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(message, dict) or "id" not in message:
+                if not isinstance(message, dict):
+                    continue
+                if "id" not in message:
+                    if message.get("method") == "turn/completed":
+                        params = message.get("params")
+                        turn = params.get("turn") if isinstance(params, dict) else None
+                        if isinstance(turn, dict):
+                            self.last_completed_turn_id = turn.get("id")
                     continue
                 if "method" in message:
                     # This unattended client never grants permissions or supplies input.

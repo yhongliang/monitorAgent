@@ -12,16 +12,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def validate_review(config):
-    if not isinstance(config, dict) or set(config) != {"url", "model", "api_key_env"}:
-        raise ValueError("reviewer 需要 url、model 和 api_key_env")
-    if not all(isinstance(value, str) and value.strip() for value in config.values()):
-        raise ValueError("reviewer 的三个配置值必须是非空字符串")
-    url = urllib.parse.urlsplit(config["url"])
+def validate_chat_url(value, section):
+    url = urllib.parse.urlsplit(value)
     if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
-        raise ValueError("reviewer.url 必须是不含凭证、查询参数或片段的 HTTPS 地址")
+        raise ValueError(f"{section}.url 必须是不含凭证、查询参数或片段的 HTTPS 地址")
     if not url.path.endswith("/chat/completions"):
-        raise ValueError("reviewer.url 必须指向 /chat/completions")
+        raise ValueError(f"{section}.url 必须指向 /chat/completions")
+
+
+def validate_review(config, section="reviewer"):
+    if not isinstance(config, dict) or set(config) != {"url", "model", "api_key_env"}:
+        raise ValueError(f"{section} 需要 url、model 和 api_key_env")
+    if not all(isinstance(value, str) and value.strip() for value in config.values()):
+        raise ValueError(f"{section} 的三个配置值必须是非空字符串")
+    validate_chat_url(config["url"], section)
 
 
 def review(config, event):

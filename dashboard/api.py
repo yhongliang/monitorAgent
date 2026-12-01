@@ -5,14 +5,18 @@ from pathlib import Path
 import platform
 import time
 from typing import Literal
+from uuid import UUID
 
 from fastapi import FastAPI, Request, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from dashboard.models import JobInput, Schedule, utc_iso
+from dashboard.models import Input, JobInput, Schedule, utc_iso
+from dashboard.orchestration_api import orchestration_router
+from dashboard.plans import PlanError
 from dashboard.scheduler import Scheduler
+from dashboard.session_guards import SessionGuards
 from dashboard.store import JobConflict, MissingJob, Store
 from monitor import lock_job
 
@@ -21,13 +25,23 @@ WEB = Path(__file__).resolve().parents[1] / "web" / "dist"
 HOSTS = ("127.0.0.1", "localhost")
 
 
+class GuardInput(Input):
+    thread_id: UUID
+
+
+class JobAction(Input):
+    retry_interrupted_turn: UUID | None = None
+
+
 def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
-               start_scheduler=True, web_dir=WEB):
+               start_scheduler=True, web_dir=WEB, thread_reader=None, guard_options=None):
     store = Store(data_dir)
     scheduler_options = {"quota_reader": quota_reader}
     if runner is not None:
         scheduler_options["runner"] = runner
     scheduler = Scheduler(store, codex, **scheduler_options)
+    guard_settings = ({"thread_reader": thread_reader} if thread_reader else {}) | (guard_options or {})
+    guards = SessionGuards(store, codex, **guard_settings)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -35,10 +49,12 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
             store.initialize()
             if start_scheduler:
                 scheduler.open()
+                guards.open()
             try:
                 yield
             finally:
                 if start_scheduler:
+                    guards.close()
                     scheduler.close()
 
     app = FastAPI(title="Codex 监测控制台", lifespan=lifespan, docs_url=None,
@@ -69,6 +85,12 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
     async def conflicting(_request, error):
         return JSONResponse({"detail": str(error)}, status_code=409)
 
+    @app.exception_handler(PlanError)
+    async def plan_error(_request, error):
+        return JSONResponse({"detail": str(error)}, status_code=error.status)
+
+    app.include_router(orchestration_router(store, codex, scheduler.notify, thread_reader))
+
     @app.get("/api/overview")
     def overview():
         return {"host": platform.node() or "本机", "checked_at": utc_iso(time.time()),
@@ -77,6 +99,28 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
     @app.get("/api/jobs")
     def jobs():
         return store.list_jobs()
+
+    @app.get("/api/session-guards/candidates")
+    def guard_candidates():
+        return guards.candidates()
+
+    @app.get("/api/session-guards")
+    def list_guards():
+        return guards.list()
+
+    @app.post("/api/session-guards", status_code=201)
+    def enroll_guard(data: GuardInput):
+        return guards.enroll(str(data.thread_id))
+
+    @app.post("/api/session-guards/{thread_id}/stop")
+    def stop_guard(thread_id: UUID):
+        guards.stop(str(thread_id))
+        return {"stopped": True}
+
+    @app.post("/api/session-guards/{thread_id}/reconcile")
+    def reconcile_guard(thread_id: UUID):
+        guards.reconcile(str(thread_id))
+        return {"checked": True}
 
     @app.post("/api/jobs", status_code=201)
     def create_job(job: JobInput):
@@ -95,8 +139,9 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
         return result
 
     @app.post("/api/jobs/{job_id}/actions/{action}")
-    def action(job_id: str, action: Literal["start", "pause", "enable"]):
-        result = store.action(job_id, action, time.time())
+    def action(job_id: str, action: Literal["start", "pause", "enable"], data: JobAction | None = None):
+        retry = str(data.retry_interrupted_turn) if data and data.retry_interrupted_turn else None
+        result = store.action(job_id, action, time.time(), retry_interrupted_turn=retry)
         scheduler.notify()
         return result
 

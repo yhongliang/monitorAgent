@@ -3,9 +3,10 @@
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from reviewer import validate_review
 
@@ -90,10 +91,21 @@ class JobInput(Input):
     socket: str | None = Field(default=None, max_length=4096)
     allow_detached_resume: bool = False
     max_resumes: int = Field(default=4, ge=0, le=30)
+    resume_until_complete: bool = False
     max_auto_resets: int = Field(default=0, ge=0, le=20)
     reserve_reset_cards: int = Field(default=1, ge=0, le=100)
     reviewer: ReviewerSettings | None = None
     schedule: Schedule = Field(default_factory=Schedule)
+
+    @field_validator("thread_id")
+    @classmethod
+    def validate_thread_id(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        try:
+            return str(UUID(value))
+        except ValueError as error:
+            raise ValueError("请输入会话的 UUID，项目目录请填在上方") from error
 
     @model_validator(mode="after")
     def validate_job(self):
@@ -108,7 +120,6 @@ class JobInput(Input):
             raise ValueError("无法访问指定的项目目录") from error
 
         self.prompt = self.prompt or None
-        self.thread_id = self.thread_id or None
         self.socket = self.socket or None
         if bool(self.prompt) == bool(self.thread_id):
             raise ValueError("请输入任务提示或已有线程 ID，两者选一")
