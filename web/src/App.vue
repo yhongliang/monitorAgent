@@ -148,6 +148,12 @@ function openPlanJob(id: string) {
   window.scrollTo(0, 0)
   void refresh()
 }
+
+function openSessionControl() {
+  editor.value = null
+  guardsOpened.value = true
+  section.value = 'guards'
+}
 </script>
 
 <template>
@@ -163,7 +169,7 @@ function openPlanJob(id: string) {
   <main>
     <nav class="console-nav" aria-label="控制台功能">
       <button type="button" class="button" :aria-current="section === 'jobs' ? 'page' : undefined" @click="section = 'jobs'">任务监测</button>
-      <button type="button" class="button" :aria-current="section === 'guards' ? 'page' : undefined" @click="guardsOpened = true; section = 'guards'">会话守护</button>
+      <button type="button" class="button" :aria-current="section === 'guards' ? 'page' : undefined" @click="openSessionControl">会话控制</button>
       <button type="button" class="button" :aria-current="section === 'orchestration' ? 'page' : undefined" @click="orchestrationOpened = true; section = 'orchestration'">对话编排</button>
     </nav>
     <div v-show="section === 'jobs'">
@@ -186,5 +192,5 @@ function openPlanJob(id: string) {
     <div v-if="guardsOpened" v-show="section === 'guards'"><SessionGuards /></div>
   </main>
   <JobEditor v-if="editor" :job="editor === 'edit' ? job : null" :busy="busy" :error="editorError"
-             @close="editor = null" @create="saveTask" @schedule="saveSchedule" />
+             @close="editor = null" @create="saveTask" @schedule="saveSchedule" @session-control="openSessionControl" />
 </template>

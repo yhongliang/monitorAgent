@@ -237,7 +237,9 @@ export interface SessionGuard {
   cwd: string
   enabled: boolean
   uncertain: boolean
-  status: 'connecting' | 'running' | 'quota' | 'goal_ready' | 'confirming' | 'finished' | 'attention' | 'stopped'
+  resume_on_quota: boolean
+  interruptible: boolean
+  status: 'connecting' | 'running' | 'quota' | 'goal_ready' | 'confirming' | 'finished' | 'attention' | 'stopped' | 'interrupted'
   detail: string
   turn_id: string | null
   resumes: number
@@ -249,7 +251,12 @@ export interface SessionGuard {
 export const guardApi = {
   candidates: () => request<GuardCandidate[]>('/session-guards/candidates', 'GET', undefined, 55000),
   list: () => request<SessionGuard[]>('/session-guards'),
-  start: (thread_id: string) => request<SessionGuard>('/session-guards', 'POST', { thread_id }, 55000),
-  stop: (id: string) => request<{stopped: boolean}>(`/session-guards/${id}/stop`, 'POST', {}),
-  reconcile: (id: string) => request<{ checked: boolean }>(`/session-guards/${id}/reconcile`, 'POST', {}, 20000),
+  enroll: (thread_id: string, resume_on_quota: boolean) =>
+    request<SessionGuard>('/session-guards', 'POST', { thread_id, resume_on_quota }, 55000),
+  startTurn: (id: string, payload: { prompt: string; previous_turn_id?: string; resume_on_quota?: boolean }) =>
+    request<SessionGuard>(`/session-guards/${id}/start-turn`, 'POST', payload, 55000),
+  interruptTurn: (id: string, turn_id: string) =>
+    request<SessionGuard>(`/session-guards/${id}/interrupt-turn`, 'POST', { turn_id }, 20000),
+  stop: (id: string) => request<{ stopped: boolean; guard: SessionGuard }>(`/session-guards/${id}/stop`, 'POST', {}),
+  reconcile: (id: string) => request<{ checked: boolean; guard: SessionGuard }>(`/session-guards/${id}/reconcile`, 'POST', {}, 20000),
 }

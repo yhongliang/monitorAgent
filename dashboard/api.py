@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import FastAPI, Request, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from dashboard.models import Input, JobInput, Schedule, utc_iso
@@ -27,6 +28,17 @@ HOSTS = ("127.0.0.1", "localhost")
 
 class GuardInput(Input):
     thread_id: UUID
+    resume_on_quota: bool = True
+
+
+class GuardStart(Input):
+    prompt: str = Field(min_length=1, max_length=20000)
+    previous_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
+    resume_on_quota: bool | None = None
+
+
+class GuardInterrupt(Input):
+    turn_id: str = Field(min_length=1, max_length=256)
 
 
 class JobAction(Input):
@@ -110,17 +122,24 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
 
     @app.post("/api/session-guards", status_code=201)
     def enroll_guard(data: GuardInput):
-        return guards.enroll(str(data.thread_id))
+        return guards.enroll(str(data.thread_id), data.resume_on_quota)
+
+    @app.post("/api/session-guards/{thread_id}/start-turn")
+    def start_guard_turn(thread_id: UUID, data: GuardStart):
+        return guards.control(str(thread_id), prompt=data.prompt, turn_id=data.previous_turn_id,
+                              resume_on_quota=data.resume_on_quota)
+
+    @app.post("/api/session-guards/{thread_id}/interrupt-turn")
+    def interrupt_guard_turn(thread_id: UUID, data: GuardInterrupt):
+        return guards.control(str(thread_id), turn_id=data.turn_id)
 
     @app.post("/api/session-guards/{thread_id}/stop")
     def stop_guard(thread_id: UUID):
-        guards.stop(str(thread_id))
-        return {"stopped": True}
+        return {"stopped": True, "guard": guards.stop(str(thread_id))}
 
     @app.post("/api/session-guards/{thread_id}/reconcile")
     def reconcile_guard(thread_id: UUID):
-        guards.reconcile(str(thread_id))
-        return {"checked": True}
+        return {"checked": True, "guard": guards.reconcile(str(thread_id))}
 
     @app.post("/api/jobs", status_code=201)
     def create_job(job: JobInput):

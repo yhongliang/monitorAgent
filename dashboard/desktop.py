@@ -1,11 +1,16 @@
-"""Windows Codex Desktop IPC. Use the owning client for the selected conversation.
+"""Codex Desktop IPC. Use the owning client for the selected conversation.
 
 Based on protocol behavior documented by Codex Auto Resume. See THIRD_PARTY_NOTICES.md.
 """
 
 import json
 import os
+from pathlib import Path
+import select
+import socket
 import struct
+import subprocess
+import sys
 import time
 import uuid
 
@@ -18,8 +23,72 @@ class DesktopError(Exception):
     pass
 
 
+class DesktopRequestRejected(DesktopError):
+    pass
+
+
 class DesktopUnavailable(DesktopError):
     pass
+
+
+class DesktopThreadNotOpen(DesktopUnavailable):
+    pass
+
+
+class DesktopTimeout(DesktopUnavailable):
+    pass
+
+
+class UnixSocket:
+    def __init__(self, timeout):
+        self.timeout = timeout
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(timeout)
+        try:
+            self.socket.connect(str(home / "ipc" / "ipc.sock"))
+        except OSError as error:
+            self.socket.close()
+            raise DesktopUnavailable("无法连接本机 Codex 桌面端") from error
+
+    def send(self, data):
+        self.socket.settimeout(self.timeout)
+        self.socket.sendall(data)
+
+    def read(self, count, deadline):
+        result = bytearray()
+        while len(result) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DesktopTimeout("Codex 桌面端响应超时")
+            self.socket.settimeout(remaining)
+            try:
+                part = self.socket.recv(min(65536, count - len(result)))
+            except TimeoutError as error:
+                raise DesktopTimeout("Codex 桌面端响应超时") from error
+            if not part:
+                raise DesktopUnavailable("Codex 桌面端连接已断开")
+            result.extend(part)
+        return result
+
+    def pending(self):
+        return bool(select.select([self.socket], [], [], 0)[0])
+
+    def close(self):
+        self.socket.close()
+
+
+def open_local_thread(thread_id):
+    url = "codex://threads/" + str(uuid.UUID(thread_id))
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-g", url], check=True, timeout=5, capture_output=True)
+        elif os.name == "nt":
+            os.startfile(url)
+        else:
+            raise DesktopUnavailable("当前系统无法自动打开桌面会话")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DesktopUnavailable("当前设备无法打开 Codex 桌面会话") from error
 
 
 class WindowsPipe:
@@ -42,7 +111,7 @@ class WindowsPipe:
             result = api.WaitForMultipleObjects([operation.event], False, max(1, int(timeout * 1000)))
             if result != getattr(api, "WAIT_OBJECT_0", 0):
                 operation.cancel()
-                raise DesktopUnavailable("Codex 桌面端连接超时")
+                raise DesktopTimeout("Codex 桌面端连接超时")
         count, error = operation.GetOverlappedResult(True)
         if error not in (0, getattr(api, "ERROR_MORE_DATA", 234)) or count <= 0:
             raise DesktopUnavailable("Codex 桌面端连接已断开")
@@ -63,7 +132,7 @@ class WindowsPipe:
         while len(result) < count:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise DesktopUnavailable("Codex 桌面端响应超时")
+                raise DesktopTimeout("Codex 桌面端响应超时")
             op, err = self.api.ReadFile(self.handle, min(65536, count - len(result)), overlapped=True)
             length = self.complete(op, err, remaining)
             result.extend(op.getbuffer()[:length])
@@ -77,13 +146,14 @@ class WindowsPipe:
 
 
 class Desktop:
-    def __init__(self, timeout=4, transport=WindowsPipe):
+    def __init__(self, timeout=4, transport=None):
         self.timeout = timeout
-        self.transport = transport
+        self.transport = transport or (WindowsPipe if os.name == "nt" else UnixSocket)
         self.client = "initializing-client"
         self.owner = None
         self.thread_id = None
         self.state = None
+        self.stream_version = None
         self.revision = 0
 
     def __enter__(self):
@@ -121,8 +191,10 @@ class Desktop:
             params = message.get("params") or {}
             if (params.get("conversationId") == self.thread_id and params.get("hostId") == "local"
                     and message.get("sourceClientId") == self.owner):
-                if message.get("version") != 11:
+                version = message.get("version")
+                if version not in (11, 13):
                     raise DesktopError("桌面实时会话协议版本不兼容")
+                self.stream_version = version
                 change = params.get("change") or {}
                 self.revision += 1
                 self.state = change.get("conversationState") if change.get("type") == "snapshot" else None
@@ -141,14 +213,21 @@ class Desktop:
             if reply.get("type") != "response" or reply.get("requestId") != request_id:
                 continue
             if reply.get("error") == "no-client-found":
-                raise DesktopUnavailable("请在 Codex 桌面端打开该会话，让监控读取实时状态")
+                if method == "thread-owner-discovery":
+                    raise DesktopThreadNotOpen("Codex 桌面端尚未加载该会话")
+                raise DesktopRequestRejected("原会话的桌面客户端已断开，可重新核对后再试")
+            if reply.get("error") in ("request-version-mismatch", "no-handler-for-request"):
+                raise DesktopRequestRejected("当前 Codex 桌面端拒绝了此版本的控制指令")
             if reply.get("resultType") != "success" or reply.get("method") != method:
                 raise DesktopError("桌面端拒绝请求或协议不兼容")
             return reply
 
     def snapshot(self, thread_id):
         self.thread_id = thread_id
-        owner = self.request("thread-owner-discovery", {"hostId": "local", "conversationId": thread_id}, 1)
+        try:
+            owner = self.request("thread-owner-discovery", {"hostId": "local", "conversationId": thread_id}, 1)
+        except DesktopTimeout as error:
+            raise DesktopThreadNotOpen("桌面端未返回所选会话的运行客户端") from error
         self.owner = owner.get("handledByClientId")
         if not isinstance(self.owner, str) or not self.owner:
             raise DesktopUnavailable("无法确认原会话的桌面客户端")
@@ -180,5 +259,18 @@ class Desktop:
         turn = reply.get("result", {}).get("result", {}).get("turn", {})
         turn_id = turn.get("id")
         if not isinstance(turn_id, str) or not turn_id:
-            raise DesktopError("续跑没有返回可确认的回合 ID")
+            raise DesktopError("启动请求没有返回可确认的回合 ID")
         return turn_id
+
+    def interrupt(self, thread_id, turn_id, send):
+        method = "thread-follower-interrupt-turn"
+        params = {"conversationId": thread_id}
+        if self.stream_version == 11:
+            self.request(method, params, 2, self.owner, send=send)
+            return
+        params.update(mode="user-stop", expectedTurnId=turn_id)
+        result = self.request(method, params, 4, self.owner, send=send).get("result") or {}
+        if result.get("ok") and result.get("interruptedTurnId") is None:
+            raise DesktopRequestRejected("Codex 活动回合已变化，请刷新会话后再试")
+        if result.get("interruptedTurnId") != turn_id:
+            raise DesktopError("桌面端未返回对应的停止回执")

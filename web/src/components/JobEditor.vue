@@ -6,7 +6,7 @@ import { newSchedule } from '../format'
 import ScheduleFields from './ScheduleFields.vue'
 
 const props = defineProps<{ job: Job | null; busy: boolean; error: string }>()
-const emit = defineEmits<{ close: []; create: [payload: JobInput]; schedule: [payload: Schedule] }>()
+const emit = defineEmits<{ close: []; create: [payload: JobInput]; schedule: [payload: Schedule]; 'session-control': [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 const schedule = ref<Schedule>(props.job ? { ...props.job.schedule } : newSchedule())
 const mode = ref<'new' | 'existing'>('new')
@@ -71,7 +71,8 @@ function save() {
           <legend>基本信息</legend>
           <div class="form-grid">
             <label><span>任务名称</span><input v-model="title" maxlength="100" required autofocus placeholder="夜间回归测试"></label>
-            <label><span>任务来源</span><select v-model="mode"><option value="new">新建 Codex 会话</option><option value="existing">接管已有会话</option></select></label>
+            <label><span>任务来源</span><select v-model="mode"><option value="new">新建 Codex 会话</option><option value="existing">共享服务或离线会话</option></select></label>
+            <div class="form-wide"><button type="button" class="button" @click="emit('session-control')">在 Codex 桌面原会话创建任务</button></div>
             <label class="form-wide"><span>项目目录（绝对路径）</span><input v-model="cwd" required placeholder="/Users/you/projects/example" autocomplete="off"></label>
             <label v-if="mode === 'new'" class="form-wide">
               <span>任务提示</span><textarea v-model="prompt" rows="4" maxlength="32000" required placeholder="描述要完成的任务与验收标准"></textarea>
