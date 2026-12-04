@@ -161,6 +161,24 @@ class SessionGuards:
         with self.store.connect() as con:
             return [self.public(row) for row in con.execute("SELECT * FROM session_guards ORDER BY updated_at DESC")]
 
+    def live_status(self, thread_id):
+        target = next((row for row in self.candidates() if row["id"] == thread_id), None)
+        if target is None:
+            raise PlanError("所选会话在当前 Codex 账户中不可用", 404)
+        try:
+            with self.desktop() as desktop:
+                snapshot = desktop.snapshot(thread_id)
+            observation = inspect(snapshot, target["cwd"])
+            runtime = (snapshot.get("threadRuntimeStatus") or {}).get("type")
+            running = bool(same_workspace(snapshot, target["cwd"])) and runtime == "active"
+        except DesktopThreadNotOpen:
+            observation = Observation("connecting", "派发前会尝试加载这个会话，并复核是否可发送")
+            running = False
+        except (DesktopError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise PlanError("暂时无法核对 Codex 会话状态，请稍后重试", 503) from error
+        return {"running": running or observation.status == "running", "turn_id": observation.turn_id,
+                "interruptible": observation.interruptible, "detail": observation.detail}
+
     def enroll(self, thread_id, resume_on_quota=True):
         target = next((row for row in self.candidates() if row["id"] == thread_id), None)
         if target is None:

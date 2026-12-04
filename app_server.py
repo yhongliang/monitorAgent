@@ -24,9 +24,10 @@ class ConnectionError(ServerError):
 
 
 class AppServer:
-    def __init__(self, executable, socket=None, private_env=None):
+    def __init__(self, executable, socket=None, private_env=None, *, experimental_api=False):
         self.command = [executable, "app-server"]
         self.socket = socket
+        self.experimental_api = experimental_api
         self.messages = queue.Queue()
         self.request_id = 0
         self.last_completed_turn_id = None
@@ -59,9 +60,12 @@ class AppServer:
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         try:
-            self.call("initialize", {"clientInfo": {
+            params = {"clientInfo": {
                 "name": "codex_monitor", "title": "Codex Monitor", "version": "0.1.0",
-            }})
+            }}
+            if self.experimental_api:
+                params["capabilities"] = {"experimentalApi": True}
+            self.call("initialize", params)
             self._send({"method": "initialized"})
         except BaseException:
             self.__exit__(None, None, None)

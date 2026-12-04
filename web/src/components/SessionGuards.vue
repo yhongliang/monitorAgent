@@ -2,18 +2,18 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Folder, FolderOpen, Info, LoaderCircle, RefreshCw, Search } from 'lucide-vue-next'
 import { guardApi } from '../api'
-import type { GuardCandidate, SessionGuard } from '../api'
+import type { CodexProject, DesktopSession, GuardProjectCatalog, LiveSession, SessionGuard } from '../api'
 import { displayTime } from '../format'
 
-type Action = 'discover' | 'refresh' | 'enroll' | 'start' | 'interrupt' | 'continue' | 'stop' | 'reconcile'
+type Action = 'discover' | 'refresh' | 'enroll' | 'interrupt' | 'continue' | 'stop' | 'reconcile'
 type Feedback = { tone: 'info' | 'success' | 'warning' | 'error'; title: string; detail?: string }
 const pendingLabels: Record<Action, string> = {
   discover: '正在读取 Codex 会话…', refresh: '正在刷新状态…', enroll: '正在保存设置…',
-  start: '正在发送任务…', interrupt: '正在提交停止请求…', continue: '正在发送继续指令…',
+  interrupt: '正在提交停止请求…', continue: '正在发送继续指令…',
   stop: '正在停止观察…', reconcile: '正在核对原会话…',
 }
 const actionNames: Record<Action, string> = {
-  discover: '读取会话', refresh: '刷新状态', enroll: '保存设置', start: '发送任务',
+  discover: '读取会话', refresh: '刷新状态', enroll: '保存设置',
   interrupt: '停止回合', continue: '继续任务', stop: '停止观察', reconcile: '核对原会话',
 }
 const statuses: Record<SessionGuard['status'], { label: string; tone: string }> = {
@@ -28,62 +28,60 @@ const statuses: Record<SessionGuard['status'], { label: string; tone: string }> 
   interrupted: { label: '已中断', tone: 'gray' },
 }
 
-const candidates = ref<GuardCandidate[]>([])
+const catalog = ref<GuardProjectCatalog>({ projects: [], sessions: [] })
 const guards = ref<SessionGuard[]>([])
+const selectedProject = ref('')
 const selected = ref('')
 const search = ref('')
 const expandedProjects = ref(new Set<string>())
 const collapsedSearchProjects = ref(new Set<string>())
-const drafts = ref<Record<string, string>>({})
 const authorized = ref(false)
 const busy = ref<Action | null>(null)
 const feedback = ref<Feedback | null>(null)
 const listFeedback = ref<Feedback | null>(null)
 const pollError = ref(false)
+const live = ref<LiveSession | null>(null)
+const checkingLive = ref(false)
+const liveError = ref('')
 const awaiting = ref<{ id: string; action: 'start' | 'continue' | 'interrupt' } | null>(null)
 const detailHeading = ref<HTMLElement | null>(null)
+const props = defineProps<{ canNavigate: () => boolean }>()
+const emit = defineEmits<{
+  context: [project: CodexProject | undefined, session: DesktopSession | undefined]
+  catalog: [data: GuardProjectCatalog]
+  observations: [rows: SessionGuard[]]
+  navigate: []
+}>()
 const byId = computed(() => new Map(guards.value.map(row => [row.thread_id, row])))
+watch(guards, rows => emit('observations', rows))
 const attached = computed(() => byId.value.get(selected.value))
-const sessions = computed(() => {
-  const rows = new Map<string, GuardCandidate>()
-  for (const row of guards.value) rows.set(row.thread_id, { id: row.thread_id, title: row.title, cwd: row.cwd })
-  for (const row of candidates.value) rows.set(row.id, row)
-  return rows
-})
+const sessions = computed(() => new Map(catalog.value.sessions.map(row => [row.id, row])))
 const selectedSession = computed(() => sessions.value.get(selected.value))
+const activeProject = computed(() => catalog.value.projects.find(row => row.id === selectedProject.value))
 const searchTerm = computed(() => search.value.trim().toLocaleLowerCase())
-const projectOrder = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const projects = computed(() => {
-  const groups = new Map<string, GuardCandidate[]>()
+  const groups = new Map<string, GuardProjectCatalog['sessions']>()
   for (const session of sessions.value.values()) {
-    const group = groups.get(session.cwd)
+    const group = groups.get(session.project_id)
     if (group) group.push(session)
-    else groups.set(session.cwd, [session])
+    else groups.set(session.project_id, [session])
   }
   const nameCounts = new Map<string, number>()
-  const rows = [...groups].map(([path, sessions]) => {
-    const name = path.split(/[\\/]/).filter(Boolean).at(-1) || path
-    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
-    return { path, name, sessions, id: `control-project-${encodeURIComponent(path)}` }
-  })
-  return rows.sort((a, b) => projectOrder.compare(a.name, b.name) || projectOrder.compare(a.path, b.path))
-    .map(project => ({ ...project, showPath: (nameCounts.get(project.name) ?? 0) > 1 }))
+  for (const { name } of catalog.value.projects) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
+  return catalog.value.projects.map(project => ({
+    ...project, sessions: groups.get(project.id) ?? [], showPath: (nameCounts.get(project.name) ?? 0) > 1,
+  }))
 })
 const visibleProjects = computed(() => {
   const filter = searchTerm.value
   if (!filter) return projects.value
-  return projects.value.map(project => project.path.toLocaleLowerCase().includes(filter) ? project : {
-    ...project,
-    sessions: project.sessions.filter(session => `${session.title} ${session.id}`.toLocaleLowerCase().includes(filter)),
-  }).filter(project => project.sessions.length)
-})
-const prompt = computed({
-  get: () => drafts.value[selected.value] ?? '',
-  set: (value: string) => { drafts.value[selected.value] = value },
+  return projects.value.flatMap(project => {
+    if ([project.name, ...project.roots].some(label => label.toLocaleLowerCase().includes(filter))) return [project]
+    const sessions = project.sessions.filter(session => `${session.title} ${session.cwd} ${session.id}`.toLocaleLowerCase().includes(filter))
+    return sessions.length ? [{ ...project, sessions }] : []
+  })
 })
 const confirmed = computed(() => attached.value?.status === 'confirming')
-const sendBlocked = computed(() => attached.value?.uncertain || confirmed.value || attached.value?.status === 'running'
-  || attached.value?.interruptible)
 const enrollLabel = computed(() => attached.value?.enabled ? '保存续跑设置' : attached.value ? '重新观察会话' : '加入控制台')
 const displayedFeedback = computed<Feedback>(() => {
   if (busy.value && busy.value !== 'discover' && busy.value !== 'refresh') {
@@ -98,7 +96,10 @@ const displayedFeedback = computed<Feedback>(() => {
     title: statuses[row.status].label,
     detail: row.detail,
   }
-  return { tone: 'info', title: '会话可以直接派发任务', detail: '也可以先加入控制台，查看原会话是否正在执行。' }
+  if (checkingLive.value) return { tone: 'info', title: '正在核对桌面会话状态' }
+  if (live.value?.running) return { tone: 'warning', title: '该会话正在执行', detail: live.value.detail }
+  if (liveError.value) return { tone: 'warning', title: '暂时无法读取实时状态', detail: liveError.value }
+  return { tone: 'info', title: '会话状态', detail: live.value?.detail || '发起任务前会核对桌面会话状态。' }
 })
 const shownListFeedback = computed<Feedback | null>(() => busy.value === 'discover' || busy.value === 'refresh'
   ? { tone: 'info', title: pendingLabels[busy.value] } : listFeedback.value)
@@ -119,17 +120,57 @@ function toggleProject(path: string) {
 
 watch(searchTerm, () => collapsedSearchProjects.value.clear())
 
-function selectSession(id: string, focus = false) {
-  if (selected.value === id) return
+function selectSession(id: string, focus = false, confirmedNavigation = false) {
+  if (!confirmedNavigation && !props.canNavigate()) return
+  emit('navigate')
   selected.value = id
-  const path = selectedSession.value?.cwd
-  if (path) expandedProjects.value.add(path)
+  const project = selectedSession.value?.project_id
+  if (project) {
+    selectedProject.value = project
+    expandedProjects.value.add(project)
+  }
   authorized.value = byId.value.get(id)?.resume_on_quota ?? false
   feedback.value = null
   if (focus && window.matchMedia('(max-width: 720px)').matches) {
     void nextTick(() => detailHeading.value?.focus())
   }
 }
+
+function selectProject(id: string, confirmedNavigation = false) {
+  if (!confirmedNavigation && !props.canNavigate()) return
+  emit('navigate')
+  selectedProject.value = id
+  selected.value = ''
+  feedback.value = null
+  if (id) expandedProjects.value.add(id)
+}
+
+watch(catalog, data => {
+  if (!activeProject.value && selectedProject.value && !selected.value) selectedProject.value = ''
+  if (selected.value && !selectedSession.value) {
+    selected.value = ''
+    if (!activeProject.value) selectedProject.value = ''
+  }
+  emit('catalog', data)
+})
+watch([activeProject, selectedSession], ([project, session]) => emit('context', project, session))
+watch(selected, async (id, _previous, onCleanup) => {
+  live.value = null
+  liveError.value = ''
+  checkingLive.value = false
+  if (!id || byId.value.has(id)) return
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  checkingLive.value = true
+  try {
+    const status = await guardApi.liveStatus(id)
+    if (!cancelled) live.value = status
+  } catch (error) {
+    if (!cancelled) liveError.value = error instanceof Error ? error.message : '请稍后在发起任务前重试。'
+  } finally {
+    if (!cancelled) checkingLive.value = false
+  }
+})
 
 function applyGuard(row: SessionGuard) {
   guards.value = byId.value.has(row.thread_id)
@@ -143,7 +184,6 @@ async function refresh() {
   if (version !== listVersion) return
   guards.value = rows
   pollError.value = false
-  if (!selected.value && rows.length) selectSession(rows.find(row => row.uncertain)?.thread_id ?? rows[0].thread_id)
 }
 
 function refreshQuietly() {
@@ -163,17 +203,24 @@ async function operation(action: Action, run: () => Promise<Feedback>) {
   } finally { busy.value = null }
 }
 
+async function readProjects(): Promise<Feedback> {
+  try {
+    catalog.value = await guardApi.catalog()
+  } catch (error) {
+    catalog.value = { projects: [], sessions: [] }
+    throw error
+  }
+  return { tone: 'success', title: `已读取 ${catalog.value.projects.length} 个项目 · ${catalog.value.sessions.length} 个会话` }
+}
+
 function discover() {
-  void operation('discover', async () => {
-    candidates.value = await guardApi.candidates()
-    return { tone: 'success', title: `已读取 ${candidates.value.length} 个会话` }
-  })
+  void operation('discover', readProjects)
 }
 
 function refreshStatus() {
   void operation('refresh', async () => {
-    await refresh()
-    return { tone: 'success', title: '状态已刷新' }
+    await Promise.all([readProjects(), refresh()])
+    return { tone: 'success', title: '项目和状态已刷新' }
   })
 }
 
@@ -189,22 +236,17 @@ function enroll() {
 function recordReceipt(row: SessionGuard, action: 'start' | 'continue' | 'interrupt'): Feedback {
   applyGuard(row)
   if (row.uncertain) return {
-    tone: 'warning', title: `${actionNames[action]}结果待核对`, detail: '请核对原会话的最新状态，再决定是否重试。',
+    tone: 'warning', title: `${action === 'start' ? '发送任务' : actionNames[action]}结果待核对`, detail: '请核对原会话的最新状态，再决定是否重试。',
   }
   awaiting.value = { id: row.thread_id, action }
   return { tone: 'info', title: 'Codex 已收到指令，正在核对结果', detail: row.detail }
 }
 
-function sendTask() {
-  if (!selected.value || !prompt.value.trim() || sendBlocked.value) return
-  void operation('start', async () => {
-    const id = selected.value
-    if (!attached.value) applyGuard(await guardApi.enroll(id, false))
-    const row = await guardApi.startTurn(id, { prompt: prompt.value.trim(), resume_on_quota: authorized.value })
-    if (!row.uncertain) prompt.value = ''
-    return recordReceipt(row, 'start')
-  })
+function showDispatched(row: SessionGuard) {
+  selectSession(row.thread_id, false, true)
+  feedback.value = recordReceipt(row, 'start')
 }
+defineExpose({ selectProject, showDispatched, refreshStatus })
 
 function interrupt(row: SessionGuard) {
   if (!row.turn_id) return
@@ -255,6 +297,7 @@ watch(guards, () => {
 })
 
 onMounted(() => {
+  discover()
   refreshQuietly()
   timer = setInterval(() => { if (!busy.value) refreshQuietly() }, 4000)
 })
@@ -262,41 +305,40 @@ onUnmounted(() => clearInterval(timer))
 </script>
 
 <template>
-  <div class="page-heading control-heading">
-    <div><h1>会话控制</h1><p>在原 Codex 会话中启动、停止和继续任务。</p></div>
-    <button class="button" type="button" :disabled="!!busy" @click="refreshStatus">
-      <component :is="busy === 'refresh' ? LoaderCircle : RefreshCw" :size="16" :class="{ spin: busy === 'refresh' }" aria-hidden="true" />
-      {{ busy === 'refresh' ? '刷新中…' : '刷新状态' }}
-    </button>
-  </div>
   <div class="panel control-workspace">
     <aside class="control-list" aria-labelledby="control-list-title">
       <div class="control-row">
-        <h2 id="control-list-title">会话列表</h2>
-        <button type="button" class="button primary" :disabled="!!busy" @click="discover">
-          <LoaderCircle v-if="busy === 'discover'" class="spin" :size="16" aria-hidden="true" />
-          {{ busy === 'discover' ? '读取中…' : '读取 Codex 会话' }}
+        <h2 id="control-list-title">项目与会话</h2>
+        <button type="button" class="icon-button" aria-label="同步 Codex 项目" title="同步 Codex 项目" :disabled="!!busy" @click="discover">
+          <component :is="busy === 'discover' ? LoaderCircle : RefreshCw" :class="{ spin: busy === 'discover' }" :size="17" aria-hidden="true" />
         </button>
       </div>
       <label class="control-search">
         <Search :size="17" aria-hidden="true" />
         <input v-model="search" type="search" aria-label="搜索会话或项目" placeholder="搜索会话或项目">
       </label>
+      <button class="control-all" type="button" :aria-current="!selectedProject ? 'true' : undefined" @click="selectProject('')">全部任务</button>
       <p v-if="shownListFeedback" class="control-list-result" :data-tone="shownListFeedback.tone"
         :role="shownListFeedback.tone === 'error' ? 'alert' : 'status'">
         {{ shownListFeedback.title }}<span v-if="shownListFeedback.detail"> · {{ shownListFeedback.detail }}</span>
       </p>
       <p v-if="pollError" class="control-list-result" data-tone="warning" role="status">自动刷新暂不可用，当前显示的是上次读取的状态。</p>
       <ul v-if="visibleProjects.length" class="control-projects">
-        <li v-for="project in visibleProjects" :key="project.path">
-          <button type="button" class="control-project" :aria-expanded="projectExpanded(project.path)"
-            :aria-controls="project.id" :title="project.path" @click="toggleProject(project.path)">
-            <component :is="projectExpanded(project.path) ? ChevronDown : ChevronRight" :size="15" aria-hidden="true" />
-            <component :is="projectExpanded(project.path) ? FolderOpen : Folder" :size="17" aria-hidden="true" />
-            <span class="control-project-name"><strong>{{ project.name }}</strong><small v-if="project.showPath" dir="auto">{{ project.path }}</small></span>
-            <span class="control-project-count" :aria-label="`${project.sessions.length} 个会话`">{{ project.sessions.length }}</span>
-          </button>
-          <ul v-show="projectExpanded(project.path)" :id="project.id" class="control-sessions">
+        <li v-for="project in visibleProjects" :key="project.id">
+          <div class="control-project-line" :data-current="selectedProject === project.id && !selected">
+            <button type="button" class="control-expand" :aria-label="(projectExpanded(project.id) ? '折叠 ' : '展开 ') + project.name"
+              :aria-expanded="projectExpanded(project.id)" :aria-controls="'control-project-' + project.id" @click="toggleProject(project.id)">
+              <component :is="projectExpanded(project.id) ? ChevronDown : ChevronRight" :size="16" aria-hidden="true" />
+            </button>
+            <button type="button" class="control-project" :aria-current="selectedProject === project.id && !selected ? 'true' : undefined"
+              :title="project.roots.join('\n')" @click="selectProject(project.id)">
+              <component :is="projectExpanded(project.id) ? FolderOpen : Folder" :size="17" aria-hidden="true" />
+              <span class="control-project-name"><strong>{{ project.name }}</strong><small v-if="project.showPath" dir="auto">{{ project.roots.join(' · ') }}</small></span>
+              <span class="control-project-count" :aria-label="`${project.sessions.length} 个会话`">{{ project.sessions.length }}</span>
+            </button>
+          </div>
+          <ul v-show="projectExpanded(project.id)" :id="'control-project-' + project.id" class="control-sessions">
+            <li v-if="!project.sessions.length" class="control-list-result muted">暂无可控制会话</li>
             <li v-for="session in project.sessions" :key="session.id">
               <button type="button" :aria-current="selected === session.id ? 'true' : undefined"
                 :disabled="!!busy" :title="session.title" @click="selectSession(session.id, true)">
@@ -309,14 +351,16 @@ onUnmounted(() => clearInterval(timer))
           </ul>
         </li>
       </ul>
-      <p v-else class="control-list-result muted">{{ search.trim() ? '没有匹配的会话' : '读取 Codex 会话后，可按名称或项目查找。' }}</p>
+      <p v-else-if="!busy && shownListFeedback?.tone !== 'error'" class="control-list-result muted">{{ search.trim() ? '没有匹配的项目或会话' : 'Codex 暂无可见的本地项目。' }}</p>
     </aside>
-    <section class="control-detail" aria-labelledby="control-detail-title">
-      <template v-if="selectedSession">
+    <section class="control-detail" aria-label="项目工作区">
+      <slot v-if="$slots.inspector" name="inspector" />
+      <template v-else-if="selectedSession">
         <div>
           <div class="control-title">
             <h2 id="control-detail-title" ref="detailHeading" tabindex="-1">{{ selectedSession.title }}</h2>
             <span v-if="attached" class="pill" :data-tone="statuses[attached.status].tone">{{ statuses[attached.status].label }}</span>
+            <span v-else-if="live?.running" class="pill" data-tone="blue">执行中</span>
           </div>
           <p class="control-path muted" :title="selectedSession.cwd">{{ selectedSession.cwd }}</p>
         </div>
@@ -344,21 +388,14 @@ onUnmounted(() => clearInterval(timer))
             </button>
           </div>
         </div>
-        <form class="control-form" @submit.prevent="sendTask">
-          <label for="control-prompt">任务指令</label>
-          <textarea id="control-prompt" v-model="prompt" :disabled="!!busy" rows="4" maxlength="20000"
-            placeholder="例如：根据原会话的要求继续实现，并完成验收检查。" />
+        <section class="control-form" aria-label="会话观察设置">
           <label class="control-toggle"><input v-model="authorized" type="checkbox" :disabled="!!busy || attached?.uncertain || confirmed">额度自然恢复后自动续跑普通回合</label>
-          <p v-if="sendBlocked" class="muted control-hint">{{ attached?.uncertain ? '核对上一条指令后可派发新任务。' : confirmed ? '正在核对上一条指令结果。' : '当前回合结束或停止后，可发送新任务。' }}</p>
           <div class="plan-actions">
-            <button type="submit" class="button primary" :disabled="!!busy || !prompt.trim() || sendBlocked">
-              {{ busy === 'start' ? '发送中…' : '发送并开始' }}
-            </button>
             <button type="button" class="button" :disabled="!!busy || attached?.uncertain || confirmed || (attached?.enabled && attached.resume_on_quota === authorized)" @click="enroll">
               {{ busy === 'enroll' ? '保存中…' : enrollLabel }}
             </button>
           </div>
-        </form>
+        </section>
         <details class="control-meta">
           <summary><ChevronDown :size="16" aria-hidden="true" />会话详情</summary>
           <dl>
@@ -371,18 +408,13 @@ onUnmounted(() => clearInterval(timer))
           </dl>
         </details>
       </template>
-      <div v-else class="control-empty">
-        <h2 id="control-detail-title">选择要控制的会话</h2>
-        <p class="muted">选择会话后即可查看执行状态、派发任务或继续原任务。</p>
-      </div>
+      <slot v-else />
     </section>
   </div>
 </template>
 
 <style scoped>
-.control-heading { align-items: flex-end; }
-.control-heading > .button { color: var(--blue-text); }
-.control-workspace { display: grid; grid-template-columns: minmax(275px, 32%) minmax(0, 1fr); }
+.control-workspace { display: grid; grid-template-columns: minmax(230px, 24%) minmax(0, 1fr); min-height: 30rem; }
 .control-list, .control-detail { min-width: 0; padding: var(--sp-5); }
 .control-list { border-inline-end: 1px solid var(--line); }
 .control-row, .control-title { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
@@ -394,7 +426,14 @@ onUnmounted(() => clearInterval(timer))
 .control-projects, .control-sessions { margin: 0; padding: 0; list-style: none; }
 .control-projects { max-height: 34rem; overflow: auto; }
 .control-projects > li + li { border-top: 1px solid var(--line-soft); }
+.control-project-line { display: flex; align-items: stretch; border-radius: var(--control-radius); }
+.control-project-line[data-current="true"], .control-all[aria-current="true"] { background: var(--blue-soft); color: var(--blue-text); }
+.control-expand, .control-all { border: 0; background: transparent; border-radius: var(--control-radius); }
+.control-expand { display: grid; place-items: center; flex: 0 0 32px; color: var(--muted); }
+.control-all { width: 100%; text-align: start; font-weight: 650; padding: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-2); }
+.control-all:hover { background: var(--fill); }
 .control-project, .control-sessions button { width: 100%; display: flex; align-items: center; gap: var(--sp-2); border: 0; border-radius: var(--control-radius); background: transparent; text-align: start; padding: var(--sp-2); }
+.control-project { min-width: 0; padding-inline-start: var(--sp-1); }
 .control-projects button:focus-visible { outline-offset: -2px; }
 .control-projects button:hover:not(:disabled) { background: var(--fill); }
 .control-project > svg, .control-project-count { color: var(--muted); }
@@ -428,23 +467,17 @@ onUnmounted(() => clearInterval(timer))
 .control-danger { color: var(--red); border-color: var(--red); }
 .control-danger:hover:not(:disabled) { background: var(--red-soft); }
 .control-form { border-top: 1px solid var(--line); padding-top: var(--sp-4); display: grid; gap: var(--sp-3); }
-.control-form > label:first-child { font-size: 17px; font-weight: 700; }
-.control-form textarea { width: 100%; min-height: 7rem; resize: vertical; }
 .control-toggle { display: flex; gap: var(--sp-2); align-items: center; }
 .control-toggle input { flex: none; accent-color: var(--blue); }
-.control-hint { font-size: .9rem; }
 .control-meta { background: var(--fill); border-radius: var(--control-radius); padding: var(--sp-3); }
 .control-meta summary { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer; font-weight: 650; list-style: none; }
 .control-meta summary::-webkit-details-marker { display: none; }
 .control-meta dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-2) var(--sp-4); margin-bottom: 0; }
 .control-meta dd { margin: 0; overflow-wrap: anywhere; }
-.control-empty { padding-block: var(--sp-3); }
-.control-empty p { margin-top: var(--sp-2); }
 .spin { animation: control-spin .9s linear infinite; }
 @keyframes control-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 @media (max-width: 720px) {
-  .control-heading { align-items: flex-start; flex-wrap: wrap; }
   .control-workspace { grid-template-columns: minmax(0, 1fr); }
   .control-list { border-inline-end: 0; border-bottom: 1px solid var(--line); }
   .control-list, .control-detail { padding: var(--sp-4); }

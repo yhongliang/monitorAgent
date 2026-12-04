@@ -23,7 +23,7 @@ CONTINUE = (
 )
 # Keep legacy card fields readable when loading existing local configurations.
 DEFAULTS = {
-    "cwd": ".", "prompt": None, "thread_id": None, "continuation": CONTINUE,
+    "cwd": ".", "prompt": None, "thread_id": None, "codex_project_id": None, "continuation": CONTINUE,
     "socket": None, "allow_detached_resume": False, "poll_seconds": 30,
     "max_resumes": 4, "resume_until_complete": False, "max_auto_resets": 0, "reserve_reset_cards": 1,
     "skip_card_within_seconds": 900, "reviewer": None,
@@ -56,14 +56,16 @@ def load_job(path):
     if not isinstance(raw, dict) or raw.keys() - DEFAULTS.keys():
         raise ValueError("任务配置必须是对象，并且只能使用示例中列出的字段")
     job = DEFAULTS | raw
-    for key in ("cwd", "prompt", "thread_id", "continuation", "socket"):
+    for key in ("cwd", "prompt", "thread_id", "codex_project_id", "continuation", "socket"):
         value = job[key]
-        if value is None and key in ("prompt", "thread_id", "socket"):
+        if value is None and key in ("prompt", "thread_id", "codex_project_id", "socket"):
             continue
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{key} 必须是非空字符串")
     if bool(job["prompt"]) == bool(job["thread_id"]):
         raise ValueError("prompt 与 thread_id 必须且只能配置一个")
+    if job["thread_id"] and job["codex_project_id"]:
+        raise ValueError("codex_project_id 只适用于新建会话")
     if type(job["allow_detached_resume"]) is not bool:
         raise ValueError("allow_detached_resume 必须是布尔值")
     if type(job["resume_until_complete"]) is not bool:
@@ -112,6 +114,8 @@ class State:
     def __init__(self, path, job):
         self.path = path
         identity = {k: job[k] for k in ("cwd", "prompt", "thread_id", "socket")}
+        if job.get("codex_project_id"):
+            identity["codex_project_id"] = job["codex_project_id"]
         fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         self.data = {"fingerprint": fingerprint, "thread_id": job["thread_id"], "resumes": 0}
         if path.exists():
@@ -422,8 +426,13 @@ def supervise(server, job, state, control=None):
         if fresh:
             if control and control.before_dispatch:
                 control.before_dispatch()
-            thread = server.call("thread/start", RUN_OPTIONS | {"cwd": job["cwd"]})["thread"]
+            options = RUN_OPTIONS | {"cwd": job["cwd"]}
+            if job.get("codex_project_id"):
+                options["projectId"] = job["codex_project_id"]
+            thread = server.call("thread/start", options)["thread"]
             ensure_thread(thread, job["cwd"])
+            if options.get("projectId") and thread.get("projectId") != options["projectId"]:
+                raise ValueError("Codex 未确认新会话归属于选定项目")
             thread_id = thread["id"]
         if control and control.is_stopping():
             return MONITOR_PAUSED
@@ -445,7 +454,8 @@ def run_job(executable, path, control=None):
         failures = 0
         while True:
             try:
-                with AppServer(executable, job["socket"], private_env) as server:
+                with AppServer(executable, job["socket"], private_env,
+                               experimental_api=bool(job["codex_project_id"])) as server:
                     return supervise(server, job, state, control)
             except (ConnectionError, RpcError) as error:
                 if state.data.get("dispatch"):

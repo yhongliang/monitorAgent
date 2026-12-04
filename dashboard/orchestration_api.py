@@ -10,6 +10,7 @@ from dashboard.plan_runs import Acceptance, DocumentDecision, PlanRuns, Submissi
 from dashboard.plans import (DraftInput, PlanError, PlanRequest, Plans, ProjectInput,
                              discover_threads, document_path, list_documents, local_directory,
                              read_document, validate_proposal)
+from dashboard.project_catalog import validate_project
 
 
 def orchestration_router(store, codex, notify, thread_reader=None):
@@ -61,7 +62,9 @@ def orchestration_router(store, codex, notify, thread_reader=None):
 
     @router.post("/projects/{project_id}/drafts/{draft_id}/runs")
     def submit(project_id: str, draft_id: str, data: Submission):
-        result = plan_runs.submit(project_id, draft_id, data.version, time.time())
+        if data.codex_project_id:
+            validate_project(codex, data.codex_project_id, plans.project(project_id)["cwd"])
+        result = plan_runs.submit(project_id, draft_id, data.version, time.time(), codex_project_id=data.codex_project_id)
         notify()
         return result
 

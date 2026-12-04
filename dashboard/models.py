@@ -86,6 +86,7 @@ class ReviewerSettings(Input):
 class JobInput(Input):
     title: str = Field(min_length=1, max_length=100)
     cwd: str = Field(min_length=1, max_length=4096)
+    codex_project_id: str | None = Field(default=None, min_length=1, max_length=150)
     prompt: str | None = Field(default=None, max_length=32000)
     thread_id: str | None = Field(default=None, max_length=150)
     socket: str | None = Field(default=None, max_length=4096)
@@ -123,6 +124,8 @@ class JobInput(Input):
         self.socket = self.socket or None
         if bool(self.prompt) == bool(self.thread_id):
             raise ValueError("请输入任务提示或已有线程 ID，两者选一")
+        if self.codex_project_id and self.thread_id:
+            raise ValueError("新建会话时才可以指定 Codex 项目")
         if self.thread_id and not (self.socket or self.allow_detached_resume):
             raise ValueError("已有线程需要共享 socket，或明确确认原会话已关闭")
         if self.socket:

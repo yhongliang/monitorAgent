@@ -17,6 +17,7 @@ from monitor import read_thread
 
 class Submission(Input):
     version: int = Field(ge=1)
+    codex_project_id: str | None = Field(default=None, min_length=1, max_length=150)
 
 
 class Acceptance(Input):
@@ -65,7 +66,7 @@ def verify_documents(store, job_id, cwd):
         raise DocumentConflict(issues)
 
 
-def execution_job(root, item, documents, schedule, continuous):
+def execution_job(root, item, documents, schedule, continuous, codex_project_id=None):
     sections = [item.requirement, "验收条件\n" + item.acceptance,
                 "请按验收条件实际验证。报告执行过的检查、结果、人工复核步骤与未验证项。"]
     if documents:
@@ -73,7 +74,7 @@ def execution_job(root, item, documents, schedule, continuous):
             f"{doc['path']}（{doc['first_line']}–{doc['last_line']} 行）\n{doc['excerpt']}" for doc in documents
         ))
     try:
-        return JobInput(title=item.title, cwd=str(root), prompt="\n\n".join(sections),
+        return JobInput(title=item.title, cwd=str(root), prompt="\n\n".join(sections), codex_project_id=codex_project_id,
                         max_resumes=item.max_resumes, resume_until_complete=continuous, schedule=schedule)
     except ValidationError as error:
         raise PlanError(f"任务「{item.title}」的执行要求无效或超过长度限制") from error
@@ -136,7 +137,7 @@ class PlanRuns:
             rows = con.execute("SELECT id FROM plan_runs WHERE draft_id=? ORDER BY version DESC", (draft_id,))
             return [self._run(con, row["id"]) for row in rows]
 
-    def submit(self, project_id, draft_id, version, now):
+    def submit(self, project_id, draft_id, version, now, *, codex_project_id=None):
         with self.store.connect(write=True) as con:
             draft = self._draft(con, project_id, draft_id)
             existing = con.execute("SELECT id FROM plan_runs WHERE draft_id=? AND version=?",
@@ -168,7 +169,7 @@ class PlanRuns:
                 documents = [docs[ref] for ref in dict.fromkeys(item.document_ids)]
                 job_id = None
                 if item.mode == "execute":
-                    job = execution_job(root, item, documents, proposal.schedule, proposal.continuous)
+                    job = execution_job(root, item, documents, proposal.schedule, proposal.continuous, codex_project_id)
                     job_id = self.store._insert_job(con, job, now, start=True)
                     jobs[item.id] = job_id
                     self.store._event(con, job_id, now, "plan_submitted", "操作者已提交计划任务",

@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from app_server import RpcError
 from monitor import (
-    DEFAULTS, RunControl, State, dispatch_turn, limits, load_job, lock_job, next_quota_delay,
+    DEFAULTS, MONITOR_PAUSED, RunControl, State, dispatch_turn, limits, load_job, lock_job, next_quota_delay,
     permits_work, quota_reset_at, read_thread, supervise,
 )
 
@@ -116,6 +116,26 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(params["input"][0]["text"], "initial objective")
         self.assertEqual(state.data["thread_id"], "new-thread")
         self.assertEqual(state.data["expected_turn"], "first")
+
+    def test_new_workbench_thread_must_be_bound_before_dispatch(self):
+        job = self.job | {"thread_id": None, "prompt": "initial objective", "codex_project_id": "selected"}
+        for project in ("other", "selected"):
+            with self.subTest(project=project):
+                server = Mock()
+                server.call.side_effect = [{"account": {"type": "chatgpt"}}, rate_limits(short=0, allowed=True),
+                                           {"thread": {"id": "created", "cwd": str(self.cwd),
+                                                       "modelProvider": "openai", "projectId": project}}]
+                state = State(self.cwd / f"{project}.json", job)
+                with patch("monitor.dispatch_turn", return_value=False) as dispatch:
+                    if project == "selected":
+                        self.assertEqual(supervise(server, job, state), MONITOR_PAUSED)
+                        dispatch.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "归属于选定项目"):
+                            supervise(server, job, state)
+                        dispatch.assert_not_called()
+                self.assertEqual(server.call.call_args.args[0], "thread/start")
+                self.assertEqual(server.call.call_args.args[1]["projectId"], "selected")
 
     def test_reads_latest_turn_from_legacy_thread_storage(self):
         server = Mock()

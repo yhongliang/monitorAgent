@@ -6,9 +6,10 @@ import { codexLabels, displayTime, monitorLabels } from '../format'
 
 const props = defineProps<{
   project: string; draft: string; version: number; dirty: boolean; scheduled: boolean;
+  codexProjectId?: string;
   hasItems: boolean; hasExistingExecution: boolean; hasChecks: boolean;
 }>()
-const emit = defineEmits<{ openJob: [id: string] }>()
+const emit = defineEmits<{ openJob: [id: string]; submitted: [] }>()
 const runs = ref<PlanRun[]>([])
 const selected = ref('')
 const current = computed(() => runs.value.find(run => run.id === selected.value))
@@ -58,8 +59,9 @@ function update(run: PlanRun) {
 
 function submit() {
   return operation(async () => {
-    update(await plansApi.submit(props.project, props.draft, props.version))
+    update(await plansApi.submit(props.project, props.draft, props.version, props.codexProjectId))
     feedback.value = '计划已提交'
+    emit('submitted')
   })
 }
 

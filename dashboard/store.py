@@ -131,6 +131,7 @@ def public_job(row):
                         "resume_until_complete": config.get("resume_until_complete", False),
                         "reserve_reset_cards": config.get("reserve_reset_cards", 1)}
     result["reviewer_model"] = (config.get("reviewer") or {}).get("model")
+    result["codex_project_id"] = config.get("codex_project_id")
     result["source"] = "existing" if config.get("thread_id") else "new"
     for key in ("created_at", "updated_at", "next_start_at", "next_check_at", "window_end_at", "queued_at"):
         result[key] = utc_iso(result[key])
@@ -189,9 +190,9 @@ class Store:
             return [dict(row) | {"occurred_at": utc_iso(row["occurred_at"]), "details": json.loads(row["details"])}
                     for row in rows]
 
-    def create(self, data: JobInput, now):
+    def create(self, data: JobInput, now, *, start=False):
         with self.connect(write=True) as con:
-            return public_job(self._job(con, self._insert_job(con, data, now)))
+            return public_job(self._job(con, self._insert_job(con, data, now, start=start)))
 
     def _insert_job(self, con, data, now, *, start=False):
         if data.thread_id and self.guarded(con, data.thread_id):

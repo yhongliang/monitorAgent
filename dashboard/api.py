@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from dashboard.models import Input, JobInput, Schedule, utc_iso
 from dashboard.orchestration_api import orchestration_router
 from dashboard.plans import PlanError
+from dashboard.project_catalog import read_catalog, validate_project
 from dashboard.scheduler import Scheduler
 from dashboard.session_guards import SessionGuards
 from dashboard.store import JobConflict, MissingJob, Store
@@ -116,6 +117,14 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
     def guard_candidates():
         return guards.candidates()
 
+    @app.get("/api/session-guards/project-catalog")
+    def project_catalog():
+        return read_catalog(codex)
+
+    @app.get("/api/session-guards/{thread_id}/live-status")
+    def live_guard_status(thread_id: UUID):
+        return guards.live_status(str(thread_id))
+
     @app.get("/api/session-guards")
     def list_guards():
         return guards.list()
@@ -142,8 +151,10 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
         return {"checked": True, "guard": guards.reconcile(str(thread_id))}
 
     @app.post("/api/jobs", status_code=201)
-    def create_job(job: JobInput):
-        result = store.create(job, time.time())
+    def create_job(job: JobInput, start: bool = False):
+        if job.codex_project_id:
+            validate_project(codex, job.codex_project_id, job.cwd)
+        result = store.create(job, time.time(), start=start)
         scheduler.notify()
         return result
 

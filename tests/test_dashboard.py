@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -27,6 +27,16 @@ class DashboardTest(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.data = {"title": "夜间回归测试", "cwd": str(self.root), "prompt": "模拟任务"}
         self.store = Store(self.root / "state")
+
+    def test_project_job_can_be_created_and_queued_atomically(self):
+        app = create_app(self.store.directory, start_scheduler=False)
+        with patch("dashboard.api.validate_project") as validate, TestClient(app, base_url="http://127.0.0.1") as client:
+            response = client.post("/api/jobs?start=true", json=self.data | {"codex_project_id": "selected"})
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()["monitor_state"], "queued")
+            self.assertEqual(response.json()["codex_project_id"], "selected")
+            self.assertEqual(self.store.claim(time.time())[1]["codex_project_id"], "selected")
+            validate.assert_called_once_with("codex", "selected", str(self.root))
 
     def test_overnight_window_uses_previous_day_when_already_open(self):
         schedule = Schedule(mode="daily", start="23:00", end="07:00")

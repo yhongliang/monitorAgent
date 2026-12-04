@@ -30,6 +30,7 @@ export interface Job {
   next_check_at: string | null
   window_end_at: string | null
   thread_id: string | null
+  codex_project_id?: string | null
   resumes: number
   reset_count: number
   limits: Limits
@@ -41,6 +42,7 @@ export interface JobInput extends Limits {
   cwd: string
   prompt: string | null
   thread_id: string | null
+  codex_project_id?: string | null
   socket: string | null
   allow_detached_resume: boolean
   schedule: Schedule
@@ -109,7 +111,7 @@ export const api = {
   overview: () => request<Overview>('/overview'),
   jobs: () => request<Job[]>('/jobs'),
   events: (id: string) => request<JobEvent[]>('/jobs/' + id + '/events'),
-  create: (job: JobInput) => request<Job>('/jobs', 'POST', job),
+  create: (job: JobInput, start = false) => request<Job>(start ? '/jobs?start=true' : '/jobs', 'POST', job, 55000),
   action: (id: string, action: Action) => request<Job>('/jobs/' + id + '/actions/' + action, 'POST', {}),
   schedule: (id: string, schedule: Schedule) => request<Job>('/jobs/' + id + '/schedule', 'PATCH', schedule),
 }
@@ -221,7 +223,8 @@ export const plansApi = {
   planner: () => request<{ available: boolean; issue: string | null }>(`${orchestration}/planner`),
   generate: (id: string, data: PlanRequest) => request<Proposal>(`${projectApi(id)}/generate`, 'POST', data, 25000),
   runs: (project: string, draft: string) => request<PlanRun[]>(`${projectApi(project)}/drafts/${draft}/runs`),
-  submit: (project: string, draft: string, version: number) => request<PlanRun>(`${projectApi(project)}/drafts/${draft}/runs`, 'POST', { version }),
+  submit: (project: string, draft: string, version: number, codexProjectId?: string) => request<PlanRun>(
+    `${projectApi(project)}/drafts/${draft}/runs`, 'POST', { version, codex_project_id: codexProjectId || null }, 55000),
   accept: (project: string, run: string, item: string, result: AcceptanceResult, evidence: string) =>
     request<PlanRun>(`${planRunApi(project, run, item)}/acceptance`, 'POST', { result, evidence }),
   resolveDocuments: (project: string, run: string, item: string, use_frozen: boolean) =>
@@ -230,7 +233,10 @@ export const plansApi = {
   reportUrl: (project: string, run: string, item: string) => `/api${planRunApi(project, run, item)}/report`,
 }
 
-export interface GuardCandidate { id: string; title: string; cwd: string }
+export interface CodexProject { id: string; name: string; roots: string[] }
+export interface DesktopSession { id: string; title: string; cwd: string; project_id: string }
+export interface GuardProjectCatalog { projects: CodexProject[]; sessions: DesktopSession[] }
+export interface LiveSession { running: boolean; turn_id: string | null; interruptible: boolean; detail: string }
 export interface SessionGuard {
   thread_id: string
   title: string
@@ -249,8 +255,9 @@ export interface SessionGuard {
 }
 
 export const guardApi = {
-  candidates: () => request<GuardCandidate[]>('/session-guards/candidates', 'GET', undefined, 55000),
+  catalog: () => request<GuardProjectCatalog>('/session-guards/project-catalog', 'GET', undefined, 55000),
   list: () => request<SessionGuard[]>('/session-guards'),
+  liveStatus: (id: string) => request<LiveSession>(`/session-guards/${id}/live-status`, 'GET', undefined, 55000),
   enroll: (thread_id: string, resume_on_quota: boolean) =>
     request<SessionGuard>('/session-guards', 'POST', { thread_id, resume_on_quota }, 55000),
   startTurn: (id: string, payload: { prompt: string; previous_turn_id?: string; resume_on_quota?: boolean }) =>

@@ -13,6 +13,7 @@ from dashboard.api import create_app
 from dashboard.desktop import Desktop, DesktopRequestRejected, DesktopThreadNotOpen, DesktopUnavailable
 from dashboard.models import JobInput
 from dashboard.plans import PlanError
+from dashboard.project_catalog import read_catalog
 from dashboard.session_guards import SessionGuards
 from dashboard.store import JobConflict, Store
 
@@ -194,6 +195,34 @@ class SessionGuardTest(unittest.TestCase):
             self.assertEqual(client.post(base + f"/{self.thread}/stop", json={}).status_code, 200)
             self.assertEqual(client.get(base).json()[0]["status"], "stopped")
 
+    def test_project_catalog_keeps_registered_projects_and_current_members(self):
+        source = self.root / "source"
+        nested = source / "subproject"
+        other = self.root / "second-root"
+        old = self.root / "historical"
+        for path in (nested, other, old):
+            path.mkdir(parents=True)
+        projects = [{"id": "workspace", "name": "Workspace", "roots": [{"path": str(path)} for path in (source, other)]},
+                    {"id": "nested", "name": "Nested", "roots": [{"path": str(nested)}]},
+                    {"id": "empty", "name": "Empty", "roots": []}]
+        threads = [{"id": name, "cwd": str(cwd), "projectId": project} for name, cwd, project in (
+            ("native", source, "workspace"), ("second-root", other, None), ("closest-root", nested, None),
+            ("legacy", nested, None), ("removed-project", source, "removed"), ("old-directory", old, None),
+            ("unassigned", source, None))]
+        assignments = {"legacy": {"projectKind": "local", "projectId": "legacy-workspace"}}
+        with patch("dashboard.project_catalog.AppServer") as server, patch(
+                "dashboard.project_catalog.desktop_memberships",
+                return_value=(assignments, {"legacy-workspace": "workspace"}, {"unassigned"})):
+            call = server.return_value.__enter__.return_value.call
+            call.side_effect = [{"data": projects[:1], "nextCursor": "next"}, {"data": projects[1:]}, {"data": threads}]
+            catalog = read_catalog("fake-codex")
+        server.assert_called_once_with("fake-codex", experimental_api=True)
+        self.assertEqual([project["id"] for project in catalog["projects"]], ["workspace", "nested", "empty"])
+        self.assertEqual({thread["id"]: thread["project_id"] for thread in catalog["sessions"]},
+                         {"native": "workspace", "second-root": "workspace", "closest-root": "nested",
+                          "legacy": "workspace"})
+        self.assertTrue(call.call_args.args[1]["currentAccountOnly"])
+
     def test_http_dispatch_and_interrupt_same_desktop_turn_even_during_quota_outage(self):
         app = create_app(self.root / "api", start_scheduler=False, thread_reader=self.candidates,
                          guard_options={"desktop": self.transport, "quota_reader": self.quota})
@@ -217,6 +246,20 @@ class SessionGuardTest(unittest.TestCase):
             stopped = client.post(target + "/interrupt-turn", json={"turn_id": "accepted"})
             self.assertEqual((stopped.status_code, stopped.json()["status"]), (200, "confirming"))
             self.assertEqual(self.desktop.interrupt.call_args.args[0], self.thread)
+
+    def test_live_preflight_does_not_enroll_or_interrupt_running_session(self):
+        app = create_app(self.root / "api", start_scheduler=False, thread_reader=self.candidates,
+                         guard_options={"desktop": self.transport, "quota_reader": self.quota})
+        self.state.update(threadRuntimeStatus={"type": "active"}, turns=[{"turnId": "live", "status": "inProgress"}])
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            base = "/api/session-guards"
+            result = client.get(base + f"/{self.thread}/live-status")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual((result.json()["running"], result.json()["turn_id"], result.json()["interruptible"]),
+                             (True, "live", True))
+            self.assertEqual(client.get(base).json(), [])
+        self.quota.assert_not_called()
+        self.desktop.send.assert_not_called()
 
     def test_only_confirms_stop_after_desktop_reports_target_ended(self):
         self.guards.enroll(self.thread, resume_on_quota=True)
