@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import relay
+import relay_memory
 import tempfile
 import json
 from pathlib import Path
@@ -133,7 +134,9 @@ class State:
         if path.exists():
             self.data = json.loads(path.read_text(encoding="utf-8"))
             if self.data["fingerprint"] != fingerprint:
-                raise ValueError("此配置已绑定其他任务。请用新的配置文件名开始")
+                raise ValueError("此配置已绑定其他任务。请人工复核并用新的配置文件名开始")
+            if job.get("antigravity"):
+                relay_memory.validate(job, self.data)
 
     def save(self, **changes):
         self.data.update(changes)
@@ -435,7 +438,12 @@ def supervise(server, job, state, control=None):
                     return 2
             announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn, control=control)
             if state.data.get("review_pending"):
-                state.save(finished=True, review_pending=False)
+                changes = {}
+                if "memory" in state.data:
+                    memory = state.data["memory"]
+                    changes["memory"] = memory | {"verified_turn": turn["id"],
+                                                 "accepted": list(memory["source"]["requirements"])}
+                state.save(finished=True, review_pending=False, **changes)
             else:
                 state.save(finished=True)
             return 0
@@ -543,8 +551,7 @@ def recover_relay(path):
         if not job["antigravity"] or not state.data.get("relay_active"):
             raise ValueError("没有待核对的 Antigravity 派发")
         relay.baseline(job, state)
-        state.save(relay_active=False, handoff="上一次接力异常结束，已人工确认进程退出，请审核全部变更。",
-                   review_pending=True, review_turn=None)
+        relay.finish_handoff(job, state, "上一次接力异常结束，已人工确认进程退出，请审核全部变更。", False)
         log("已标记交接待复核。请重新启动原任务，等待 Codex 审核")
         return 0
 

@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from dashboard.models import JobInput
 import monitor
 import relay
+import relay_memory
 from test_monitor import rate_limits, NOW
 
 
@@ -57,6 +58,8 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["threadId"], "T")
         self.assertIn("新增搜索", calls[0]["input"][0]["text"])
+        self.assertEqual(self.state.data["memory"]["accepted"], ["R1"])
+        self.assertEqual(self.state.data["memory"]["verified_turn"], "R")
         self.assertTrue(self.state.data["finished"])
         self.assertFalse(self.state.data["review_pending"])
 
@@ -89,6 +92,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(monitor.recover_relay(config), 0)
         data = monitor.State(path, self.job).data
         self.assertTrue(data["review_pending"])
+        self.assertFalse(data["memory"]["rounds"][-1]["report_ok"])
         self.assertFalse(data["relay_active"])
         self.assertEqual(data["relay_marker"], "initial")
         with self.assertRaises(ValueError):
@@ -334,3 +338,73 @@ class RelayTest(unittest.TestCase):
         with patch("monitor.time.time", return_value=NOW):
             self.assertEqual(monitor.supervise(server, self.job, self.state), 0)
         self.assertTrue(self.state.data["finished"])
+
+    def test_shared_memory_survives_restart_and_preserves_original(self):
+        prompt = "实现搜索\r\n\r\n验收：中文\r\n验收：中文\r\n验收：支持空格"
+        self.job["prompt"] = prompt
+        state = monitor.State(self.state.path, self.job)
+        message = json.dumps({"changes": "重复日志\n" * 3000 + "完成搜索",
+                              "claimed_met": ["R3", "R2", "R99", "R3"],
+                              "tests": [{"command": "python -m unittest", "result": "失败"}],
+                              "blockers": "缺依赖", "next": "补测"})
+        def work(*args):
+            (self.repo / "新增 文件.txt").write_text("测试", encoding="utf-8")
+            return message, True
+        with patch("relay.executable", return_value="agy"), patch("relay.invoke", side_effect=work) as run:
+            relay.handoff(self.job, state, "initial", None, Mock())
+            state = monitor.State(state.path, self.job)
+            info = state.data["memory"]
+            self.assertEqual(info["source"]["prompt"], prompt)
+            self.assertEqual(list(info["source"]["requirements"]), ["R1", "R3", "R4", "R5"])
+            self.assertNotIn("accepted", info)
+            row = info["rounds"][0]
+            self.assertEqual(row["claimed_met"], ["R3"])
+            self.assertEqual(row["tests"][0]["result"], "失败")
+            self.assertEqual(row["paths"], ["新增 文件.txt"])
+            self.assertEqual(row["changes"], "重复日志\n完成搜索")
+            for initial in (False, True):
+                text = relay.instructions(self.job, state, initial)
+                self.assertIn(prompt, text)
+                self.assertIn("缺依赖", text)
+                self.assertEqual(text.count("重复日志"), 1)
+            relay.handoff(self.job, state, "F", None, Mock())
+            self.assertIn("补测", run.call_args.args[-1])
+            self.assertEqual([r["marker"] for r in state.data["memory"]["rounds"]], ["initial", "F"])
+
+    def test_memory_mismatch_requires_review(self):
+        relay.baseline(self.job, self.state)
+        for changes in ({"continuation": "修改范围"}, {"prompt": "新要求"}):
+            with self.assertRaisesRegex(ValueError, "复核"):
+                monitor.State(self.state.path, self.job | changes)
+        self.state.data["memory"]["source"]["requirements"].clear()
+        with self.assertRaisesRegex(ValueError, "复核"):
+            relay.baseline(self.job, self.state)
+
+    def test_legacy_and_long_reports(self):
+        self.state.save(handoff="旧报告\n" * 900, review_pending=True, base="abc")
+        self.assertEqual(relay.instructions(self.job, self.state, False).count("旧报告"), 1)
+        for number in range(5):
+            summary = str(number) + "开头" + "x" * 12000 + "尾部"
+            relay.finish_handoff(self.job, self.state, summary, True)
+        history = relay_memory.context(self.job, self.state.data)
+        self.assertLessEqual(len(history), 3802)
+        self.assertNotIn("1开头", history)
+        self.assertIn("4开头", history)
+        self.assertIn("尾部", history)
+        self.assertEqual(len(self.state.data["memory"]["rounds"]), 5)
+
+    def test_unknown_fields_do_not_confirm_success(self):
+        for ok in (True, False):
+            message = '{"accepted":true,"claimed_met":"R1","tests":[{"command":"test","result":true}]}'
+            row = relay_memory.claims(message, ok, {"R1": 1})
+            self.assertEqual(row["claimed_met"], [])
+            self.assertIsNone(row["blockers"])
+            self.assertIsNone(row["tests"][0]["result"] if ok else row["tests"])
+
+    def test_windows_argv_preserves_full_task(self):
+        self.job["prompt"] = '😀" ' * 4000
+        with patch("relay.subprocess.run", return_value=Mock(returncode=1)) as run, patch("relay.os.name", "nt"):
+            relay.invoke("C:/工具 目录/agy.exe", self.job, "abc", "😀" * 12000)
+        args = run.call_args.args[0]
+        self.assertLess(len(subprocess.list2cmdline(args).encode("utf-16-le")), 65534)
+        self.assertTrue(args[-1].endswith(self.job["prompt"]))

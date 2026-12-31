@@ -39,3 +39,9 @@
 2026-12-31，macOS，代码提交 0faad56。80 项 Python 测试通过，前端类型检查与生产构建通过。覆盖控制台预算持久化、无效字段、缺失额度、跨午夜复查、无改动计数、超时计次、重启、到期后完成已有审核以及接力用尽后交还 Codex。
 
 待实测时用空白测试仓库设置 max_relays 为 1、task_minutes 为 60，观察首次接力及重启后的去重。在总时限内复核第二次中断只记录 relay_skipped。另建只读任务将 max_stalled_relays 设为 1，确认连续无改动事件。当前 check-agy 未在开发环境发现 CLI，模拟参数检查不能替代真实调用。
+
+## V0.5 验收记录
+
+2026-12-31，macOS，基于 78e8aa8 的工作区版本。python3 -m unittest discover -s tests 通过 85 项，npm --prefix web run build 类型检查及生产构建通过。覆盖中文空格路径、CRLF 与重复验收行、多轮重启、长日志、未知字段、旧报告、需求失配、异常恢复和最终审核。模拟 Windows 参数转义与 UTF-16 长度限制，保留完整原文。
+
+python3 monitor.py check-agy 未找到独立 CLI。待在两平台使用独立测试仓库核对真实报告格式、沙箱和连续接力。对照 memory.source.prompt 逐行检查两端提示及最终审核记录，确认长日志不会覆盖验收项。Windows 实机结果待记录。

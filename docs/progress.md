@@ -1,10 +1,13 @@
 # 开发交接 · 2026-12-31
 
-开发分支 feature/antigravity-relay，起点 a3064fb。[V0.4](roadmap.md) 已完成本地实现，V0.2 至 V0.4 仍需真实客户端与双平台联调。先核对本地分支和最新提交，避免把历史记录当作新设备的验证结果。
+开发分支 feature/antigravity-relay，起点 a3064fb。[V0.5](roadmap.md) 已完成本地实现，V0.2 至 V0.5 仍需真实客户端与双平台联调。先核对本地分支和最新提交，避免把历史记录当作新设备的验证结果。
 
 换设备或开启新会话时，可直接复制 [新会话续开发提示词](../README.md#新会话续开发提示词)。
 
 ## 已完成
+
+- 2026-12-31，feature/antigravity-relay，已核对 HEAD 为 78e8aa8。基于该提交的 V0.5 工作区改动已实现[逐轮共享记忆和上下文压缩](context-management.md)。macOS 上 python3 -m unittest discover -s tests 通过 85 项，npm --prefix web run build 通过。Windows 参数长度仅做模拟验证。
+- 本次 python3 monitor.py check-agy 未找到独立 CLI。可见 Antigravity 桌面应用，当前 PATH、常用安装目录和可访问的用户目录中均未定位到 agy。未验证登录、沙箱或真实额度。
 
 - 2026-12-31，代码提交 0faad56。V0.4 增加三项可选预算、动态等待、CLI 自检及控制台设置。macOS 上 python3 -m unittest discover -s tests 通过 80 项，npm --prefix web run build 通过。
 
@@ -15,9 +18,9 @@
 ## 下一位开发者
 
 1. 在两平台核对 [自动化检查](testing.md) 结果，记录运行链接及失败用例。Windows 实机尚未验证。
-2. 在已启用 agy 的终端运行 python monitor.py check-agy，并检查实际沙箱。应用内 Codex 已确认 ChatGPT 登录，App Server 启动受限，额度读取未通过。当前调度器环境未找到 agy，需核对可执行文件路径。
+2. 在已启用 agy 的终端运行 python monitor.py check-agy，并检查实际沙箱。应用内 Codex 已确认 ChatGPT 登录，App Server 启动受限，额度读取未通过。需确认独立 CLI 的绝对路径并在调度器环境设置 MONITOR_AGY。
 3. 用独立测试仓库记录首次无额度、中途耗尽、恢复审核及异常退出的证据。真实订阅联调尚未完成。
-4. 补验预算达到上限后的运行记录，再进入 V0.5 上下文压缩，见 [实施计划](implementation-plan.md)。当前没有跨设备锁或运行中线程迁移。
+4. 补验预算上限、连续交接和重启后逐行核对验收项，随后按 [实施计划](implementation-plan.md) 进入 V0.6 离线对照。当前没有跨设备锁或运行中线程迁移。
 
 ## 交班记录格式
 
