@@ -53,9 +53,11 @@ def verified(server, thread_id, turn_id):
     turns = thread.get("turns") or []
     if not turns or turns[-1]["id"] != turn_id:
         return False
-    messages = [item.get("text", "") for item in turns[-1].get("items", [])
-                if item.get("type") == "agentMessage"]
-    return bool(messages and messages[-1].strip().splitlines()[-1:] == ["RELAY_VERIFIED"])
+    last = next((item for item in reversed(turns[-1].get("items") or [])
+                 if item.get("type") == "agentMessage"), {})
+    text = last.get("text")
+    return (last.get("phase") != "commentary" and isinstance(text, str)
+            and text.strip().splitlines()[-1:] == ["RELAY_VERIFIED"])
 
 
 def executable():
@@ -114,6 +116,6 @@ def handoff(job, state, marker, control, report):
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise ValueError("Antigravity 派发结果未确认，请检查进程和工作区后恢复") from exc
     baseline(job, state)
-    state.save(relay_active=False, handoff=summary, review_pending=True)
+    state.save(relay_active=False, handoff=summary, review_pending=True, review_turn=None)
     report(control, "relay_finished", ("Antigravity 已交接" if ok else "Antigravity 本轮未成功")
            + "，等待 Codex 审核并继续")

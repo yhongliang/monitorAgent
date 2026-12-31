@@ -137,3 +137,98 @@ class RelayTest(unittest.TestCase):
     def test_unknown_quota_does_not_trigger(self):
         self.assertFalse(relay.exhausted({"short": None, "weekly": None}))
         self.assertTrue(relay.exhausted({"short": None, "weekly": {"usedPercent": 100}}))
+
+    def test_unrelated_turn_cannot_approve_after_restart(self):
+        relay.baseline(self.job, self.state)
+        self.state.save(thread_id="T", review_pending=True, review_turn="original")
+        for expected in ("original", None):
+            with self.subTest(expected=expected):
+                self.state.save(expected_turn=expected, expected_deadline=NOW + 120)
+                server = Mock()
+                server.call.side_effect = [self.auth, *self.read(self.done), self.result("RELAY_VERIFIED")]
+                state = monitor.State(self.state.path, self.job)
+                self.assertEqual(monitor.supervise(server, self.job, state), 2)
+                self.assertTrue(state.data["review_pending"])
+                self.assertFalse(state.data.get("finished"))
+
+    def test_legacy_review_must_have_acknowledged_turn(self):
+        relay.baseline(self.job, self.state)
+        self.state.save(thread_id="T", review_pending=True)
+        for expected, code in ((None, 2), ("R", 0)):
+            self.state.save(expected_turn=expected, expected_deadline=NOW + 120)
+            server = Mock()
+            server.call.side_effect = [self.auth, *self.read(self.done), self.result("RELAY_VERIFIED")]
+            self.assertEqual(monitor.supervise(server, self.job, self.state), code)
+
+    def test_commentary_and_malformed_messages_cannot_approve(self):
+        for extra in ({"phase": "commentary"}, {"text": None}, {"text": "RELAY_VERIFIED\n还有问题"}):
+            result = self.result("RELAY_VERIFIED")
+            result["thread"]["turns"][0]["items"][0].update(extra)
+            server = Mock()
+            server.call.return_value = result
+            self.assertFalse(relay.verified(server, "T", "R"))
+
+    def test_head_drift_during_handoff_leaves_checkpoint(self):
+        def commit(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "commit", "--allow-empty", "-qm", "unexpected"], cwd=self.repo, check=True)
+            return "done", True
+
+        with patch("relay.executable", return_value="agy"), patch("relay.invoke", side_effect=commit):
+            with self.assertRaisesRegex(ValueError, "HEAD"):
+                relay.handoff(self.job, self.state, "initial", None, Mock())
+        state = monitor.State(self.state.path, self.job)
+        self.assertTrue(state.data["relay_active"])
+        with self.assertRaisesRegex(ValueError, "未确认"):
+            monitor.supervise(Mock(), self.job, state)
+
+    def test_subprocess_exit_preserves_partial_changes_and_requests_review(self):
+        import sys
+        run = subprocess.run
+        client = self.root / "模拟 client.py"
+        client.write_text(
+            "import os, sys, pathlib\n"
+            "assert '--sandbox' in sys.argv and '实现搜索' in sys.argv[-1]\n"
+            "assert 'GEMINI_API_KEY' not in os.environ\n"
+            "pathlib.Path('部分变更.txt').write_text('partial', encoding='utf-8')\n"
+            "os._exit(9)\n", encoding="utf-8")
+
+        def launch(argv, **kwargs):
+            if argv[0] == "fake-agy":
+                argv = [sys.executable, str(client), *argv[1:]]
+            return run(argv, **kwargs)
+
+        with patch("relay.executable", return_value="fake-agy"), patch.dict(os.environ, GEMINI_API_KEY="test"), \
+                patch("relay.subprocess.run", side_effect=launch):
+            relay.handoff(self.job, self.state, "initial", None, Mock())
+        state = monitor.State(self.state.path, self.job)
+        self.assertEqual((self.repo / "部分变更.txt").read_text(encoding="utf-8"), "partial")
+        self.assertTrue(state.data["review_pending"])
+        self.assertFalse(state.data["relay_active"])
+        self.assertIn("非正常退出", state.data["handoff"])
+        server = Mock()
+        server.call.side_effect = [self.auth, rate_limits(), self.ok, {"thread": self.thread},
+                                   {"turn": self.done}, *self.read(self.done), self.result("RELAY_VERIFIED")]
+        with patch("relay.handoff", side_effect=AssertionError("duplicate")), patch("monitor.time.sleep"):
+            self.assertEqual(monitor.supervise(server, self.job, state), 0)
+        self.assertEqual(state.data["review_turn"], "R")
+
+    def test_second_quota_interruption_rebinds_review(self):
+        relay.baseline(self.job, self.state)
+        self.state.save(thread_id="T", relay_marker="initial", review_turn="F", review_pending=True,
+                        limit_marker="F", retry_after=NOW - 1)
+        server = Mock()
+        server.call.side_effect = [
+            self.auth, *self.read(self.failed), rate_limits(), *self.read(self.failed), self.ok,
+            {"thread": self.thread}, *self.read(self.failed), {"turn": self.done},
+            *self.read(self.failed)[:2], *self.read(self.done), self.result("RELAY_VERIFIED"),
+        ]
+        with patch("relay.executable", return_value="agy"), patch("monitor.time.time", return_value=NOW), \
+                patch("monitor.time.sleep"), patch("relay.invoke", return_value=("第二次交接", True)) as agy:
+            self.assertEqual(monitor.supervise(server, self.job, self.state), 0)
+        agy.assert_called_once()
+        state = monitor.State(self.state.path, self.job)
+        self.assertEqual(state.data["relay_marker"], "F")
+        self.assertEqual(state.data["review_turn"], "R")
+        self.assertFalse(state.data["review_pending"])
+        self.assertTrue(state.data["finished"])

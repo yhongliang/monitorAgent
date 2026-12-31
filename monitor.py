@@ -241,6 +241,19 @@ def usage_interrupted(turn):
             and (turn.get("error") or {}).get("codexErrorInfo") == "usageLimitExceeded")
 
 
+def matches_review(data, turn):
+    """Accept only the dispatched review or its still-visible predecessor."""
+    expected = data.get("expected_turn")
+    # Older checkpoints may still carry the acknowledged ID in expected_turn.
+    review_turn = data.get("review_turn") or expected
+    if expected and (not turn or turn.get("id") == data.get("previous_turn")):
+        return True  # The existing expected_deadline logic handles propagation delay.
+    if review_turn:
+        return turn.get("id") == review_turn
+    # Waiting for quota after agy returned, before Codex has started reviewing.
+    return usage_interrupted(turn) and turn.get("id") == data.get("relay_marker")
+
+
 def goal_status(server, thread_id):
     goal = server.call("thread/goal/get", {"threadId": thread_id}).get("goal")
     return goal["status"] if goal else None
@@ -275,8 +288,10 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
         "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": False},
         "input": [{"type": "text", "text": relay.instructions(job, state, initial)}],
     })["turn"]
+    # Keep the review identity even after expected_turn is cleared on first observation.
+    review = {"review_turn": turn["id"]} if state.data.get("review_pending") else {}
     state.save(dispatch=None, expected_turn=turn["id"], previous_turn=previous_turn,
-               expected_deadline=time.time() + 120)
+               expected_deadline=time.time() + 120, **review)
     if state.data.get("review_pending"):
         report(control, "relay_review", "Codex 正在审核交接内容并继续任务")
     report(control, "running", "Codex 回合已启动" if initial else "Codex 已沿原线程续跑",
@@ -348,6 +363,12 @@ def supervise(server, job, state, control=None):
                     last_notice = notice
                 time.sleep(job["poll_seconds"])
                 continue
+            if state.data.get("review_pending"):
+                if not matches_review(state.data, turn):
+                    report(control, "manual_check", "最新回合与交接审核记录不一致，请核对原会话")
+                    return 2
+                if expected and not state.data.get("review_turn"):
+                    state.save(review_turn=expected)
             if expected:
                 deadline = state.data["expected_deadline"]
                 turn_status = turn.get("status")
@@ -358,7 +379,8 @@ def supervise(server, job, state, control=None):
                 ) and time.time() < deadline:
                     time.sleep(2)
                     continue
-                legacy_newer_turn = not job.get("resume_until_complete") and turn and turn["id"] != state.data.get("previous_turn")
+                legacy_newer_turn = (not job.get("resume_until_complete") and not state.data.get("review_pending")
+                                     and turn and turn["id"] != state.data.get("previous_turn"))
                 if turn.get("id") == expected or legacy_newer_turn:
                     state.save(expected_turn=None)
                 elif time.time() < deadline:
@@ -383,14 +405,19 @@ def supervise(server, job, state, control=None):
             announce(job, goal, f"Codex Goal 状态为 {goal}，监测已停止", turn=turn, control=control)
             return 2
         if goal == "complete" or (turn.get("status") == "completed" and not goal):
-            if state.data.get("review_pending"):
+            if job.get("antigravity"):
                 relay.baseline(job, state)
-                if goal or not relay.verified(server, thread_id, turn["id"]):
+            if state.data.get("review_pending"):
+                if (goal or not state.data.get("review_turn")
+                        or turn.get("id") != state.data["review_turn"]
+                        or not relay.verified(server, thread_id, turn["id"])):
                     report(control, "manual_check", "Codex 尚未确认验收通过，请查看原会话")
                     return 2
-                state.save(review_pending=False)
             announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn, control=control)
-            state.save(finished=True)
+            if state.data.get("review_pending"):
+                state.save(finished=True, review_pending=False)
+            else:
+                state.save(finished=True)
             return 0
         if goal == "active" and not usage_limited:
             # Give the native Goals dispatcher the opportunity to start subsequent turns.
@@ -481,7 +508,7 @@ def recover_relay(path):
             raise ValueError("没有待核对的 Antigravity 派发")
         relay.baseline(job, state)
         state.save(relay_active=False, handoff="上一次接力异常结束，已人工确认进程退出，请审核全部变更。",
-                   review_pending=True)
+                   review_pending=True, review_turn=None)
         log("已标记交接待复核。请重新启动原任务，等待 Codex 审核")
         return 0
 
