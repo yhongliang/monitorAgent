@@ -127,6 +127,10 @@ def snapshot(row, task):
     return head
 
 
+class MergeConflict(ValueError):
+    pass
+
+
 def merge(target, row, task):
     verify(target, target["head"], clean=True)
     verify(row, row["commit"], clean=True)
@@ -138,7 +142,7 @@ def merge(target, row, task):
             "-m", f"merge: 集成并行任务 {task.id}", row["commit"])
     except ValueError as exc:
         if git(path, "ls-files", "--unmerged"):
-            raise ValueError(f"任务 {task.id} 合并冲突，已保留分支、索引和工作区，请人工处理 {path}") from exc
+            raise MergeConflict(f"任务 {task.id} 合并冲突，已保留分支、索引和工作区，请人工处理 {path}") from exc
         raise
     head = git(path, "rev-parse", "HEAD")
     verify(target, head, clean=True)

@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import monitor
+from dashboard.analytics import snapshot
+from dashboard.store import Store
 
 
 def git(root, *args):
@@ -28,6 +30,8 @@ class BatchTest(unittest.TestCase):
         git(self.repo, "add", "共同.txt")
         git(self.repo, "commit", "-qm", "base")
         self.base = git(self.repo, "rev-parse", "HEAD")
+        self.store = Store(self.root / "统计")
+        self.store.initialize()
         self.config = self.root / "batch.local.json"
         self.directory = self.root / ".项目 repo-batch-demo"
 
@@ -39,7 +43,7 @@ class BatchTest(unittest.TestCase):
     def batch(self, tasks, runner, workers=2):
         self.config.write_text(json.dumps(dict(cwd=self.repo.name, id="demo", tasks=tasks, workers=workers)),
                                encoding="utf-8")
-        return monitor.run_batch("fake", self.config, runner)
+        return monitor.run_batch("fake", self.config, runner, data_dir=self.store.directory)
 
     def state(self):
         return json.loads((self.directory / "batch.json").read_text(encoding="utf-8"))
@@ -68,6 +72,9 @@ class BatchTest(unittest.TestCase):
         tasks = [self.task("join", ["a", "b"]), self.task("a"), self.task("b")]
         self.assertEqual(self.batch(tasks, runner), 0)
         self.assertEqual(len(set(seen.values())), 3)
+        stats = snapshot(self.store)["tasks"]
+        self.assertEqual(len(stats), 3)
+        self.assertTrue(all(t["counts"] == dict(runs=1, success=1, integrated=1, parallel=1) for t in stats))
         data = self.state()
         self.assertEqual(data["status"], "completed")
         self.assertTrue(all(row["status"] == "integrated" for row in data["tasks"].values()))
@@ -94,6 +101,10 @@ class BatchTest(unittest.TestCase):
         data = self.state()
         self.assertEqual(data["status"], "manual")
         self.assertEqual(data["tasks"]["c"]["status"], "blocked")
+        counts = [t["counts"] for t in snapshot(self.store)["tasks"]]
+        for key in ("blocked", "conflict", "integrated", "manual", "failure"):
+            self.assertEqual(sum(c.get(key, 0) for c in counts), 1)
+        self.assertEqual(sum(c.get("runs", 0) for c in counts), 2)
         self.assertTrue(git(self.directory / "integration", "ls-files", "--unmerged"))
         self.assertTrue(git(self.directory / "integration", "rev-parse", "MERGE_HEAD"))
         for key in ("a", "b"):
@@ -171,6 +182,12 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(self.state()["tasks"]["b"]["status"], "blocked")
         self.assertTrue((self.directory / "integration/a.txt").exists())
 
+    def test_journal_write_error_preserves_result(self):
+        (self.store.directory / "batches").write_text("unavailable", encoding="utf-8")
+        with self.assertLogs("dashboard.analytics", level="WARNING"):
+            self.assertEqual(self.batch([self.task("read", name="共同.txt")], Mock(return_value=0)), 0)
+        self.assertEqual(self.state()["status"], "completed")
+
     def test_real_job_path_with_simulated_client(self):
         from test_monitor import rate_limits
         thread = {"id": "T", "modelProvider": "openai", "cwd": str(self.directory / "t1"),
@@ -182,5 +199,8 @@ class BatchTest(unittest.TestCase):
         with patch("monitor.AppServer") as client:
             client.return_value.__enter__.return_value = server
             self.assertEqual(self.batch([self.task("read", name="共同.txt")], monitor.run_job), 0)
+        task, = snapshot(self.store)["tasks"]
+        self.assertEqual(task["counts"]["codex"], 1)
+        self.assertNotIn("turn_id", json.dumps(task))
         self.assertEqual(server.call.call_args_list[2].args[1]["cwd"], thread["cwd"])
         self.assertTrue((self.directory / ".monitor-state/t1.json.json").exists())

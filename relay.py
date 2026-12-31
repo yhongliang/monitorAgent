@@ -245,4 +245,4 @@ def handoff(job, state, marker, control, report):
     finish_handoff(job, state, summary, ok, stalled_relays=stalled)
     progress = f"，连续 {stalled} 次无改动" if stalled else ""
     report(control, "relay_finished", ("Antigravity 已交接" if ok else "Antigravity 本轮未成功")
-           + progress + "，等待 Codex 审核并继续")
+           + progress + "，等待 Codex 审核并继续", valid=ok)

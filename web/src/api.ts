@@ -113,6 +113,7 @@ async function request<T>(path: string, method = 'GET', body?: object, timeout =
 }
 
 export const api = {
+  analytics: () => request<Analytics>('/analytics'),
   overview: () => request<Overview>('/overview'),
   jobs: () => request<Job[]>('/jobs'),
   events: (id: string) => request<JobEvent[]>('/jobs/' + id + '/events'),
@@ -271,4 +272,36 @@ export const guardApi = {
     request<SessionGuard>(`/session-guards/${id}/interrupt-turn`, 'POST', { turn_id }, 20000),
   stop: (id: string) => request<{ stopped: boolean; guard: SessionGuard }>(`/session-guards/${id}/stop`, 'POST', {}),
   reconcile: (id: string) => request<{ checked: boolean; guard: SessionGuard }>(`/session-guards/${id}/reconcile`, 'POST', {}, 20000),
+}
+
+export interface AnalyticsEvent {
+  id: number
+  at: number
+  kind: string
+  dispatch?: boolean
+  agent?: string
+  routing_type?: string
+  valid?: boolean
+  review?: string
+  state?: string
+  result?: string
+  short?: number
+  weekly?: number
+}
+
+export interface AnalyticsTask {
+  id: string
+  title: string
+  workers: number | null
+  events: AnalyticsEvent[]
+  counts: Record<string, number>
+  samples: number
+  seconds: number
+  wait: number
+}
+
+export interface Analytics {
+  at: number
+  incomplete: boolean
+  tasks: AnalyticsTask[]
 }

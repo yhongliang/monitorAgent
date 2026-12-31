@@ -338,7 +338,7 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
     if goal == "usageLimited":
         server.call("thread/goal/set", {"threadId": thread_id, "status": "active"})
         state.save(dispatch=None)
-        report(control, "running", "已恢复额度受限的 Codex Goal", thread_id=thread_id, resumes=resumes)
+        report(control, "running", "已恢复额度受限的 Codex Goal", thread_id=thread_id, resumes=resumes, goal_resume=True)
         return True
     turn = server.call("turn/start", {
         "threadId": thread_id,
@@ -351,7 +351,7 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
     state.save(dispatch=None, expected_turn=turn["id"], previous_turn=previous_turn,
                expected_deadline=time.time() + 120, **review)
     if state.data.get("review_pending"):
-        report(control, "relay_review", "Codex 正在审核交接内容并继续任务")
+        report(control, "relay_review", "Codex 正在审核交接内容并继续任务", review="started")
     report(control, "running", "Codex 回合已启动" if initial else "Codex 已沿原线程续跑",
            thread_id=thread_id, turn_id=turn["id"], resumes=resumes)
     return True
@@ -473,9 +473,10 @@ def supervise(server, job, state, control=None):
                 if (goal or not state.data.get("review_turn")
                         or turn.get("id") != state.data["review_turn"]
                         or not relay.verified(server, thread_id, turn["id"])):
-                    report(control, "manual_check", "Codex 尚未确认验收通过，请查看原会话")
+                    report(control, "manual_check", "Codex 尚未确认验收通过，请查看原会话", review="unconfirmed")
                     return 2
-            announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn, control=control)
+            announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn, control=control,
+                     review="passed" if state.data.get("review_pending") else None)
             if state.data.get("review_pending"):
                 changes = {}
                 if "memory" in state.data:
@@ -527,7 +528,8 @@ def supervise(server, job, state, control=None):
         if kind != "off" and last_route != (relay_marker, agent, reason):
             label = {"wait": "等待", "agy": "拟交给 Antigravity", "codex": "选择 Codex"}[agent]
             report(control, "agent_route", f"{ROUTING_TYPES[kind]}任务 · {label}，{reason}",
-                   agent=agent, routing_type=kind, reason=reason)
+                   agent=agent, routing_type=kind, reason=reason,
+                   windows={k: (quota[k] or {}).get("usedPercent") for k in ("short", "weekly")})
             last_route = (relay_marker, agent, reason)
         if agent == "agy":
             relay.handoff(job, state, relay_marker, control, report)
@@ -633,7 +635,8 @@ def run_job(executable, path, control=None):
                     time.sleep(delay)
 
 
-def run_batch(executable, config, runner=run_job):
+def run_batch(executable, config, runner=run_job, *, data_dir=None):
+    from dashboard.analytics import BatchJournal
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from dashboard.verification import run_check
     import worktrees
@@ -650,14 +653,16 @@ def run_batch(executable, config, runner=run_job):
     target = {"path": str(directory / "integration"), "branch": prefix + "/integration"}
     state = {"status": "preparing", "integration": target, "tasks": rows}
     control = RunControl(lambda *_: None)
+    journal = BatchJournal(data_dir, batch, rows, write_checkpoint)
 
     def save():
         write_checkpoint(directory / "batch.json", state)
 
-    def check(task, path):
+    def check(task, path, integrating=None):
         for argv in task.checks:
             result = run_check(argv, Path(path), control)
             if result["status"] != "passed":
+                journal.record(integrating or task.id, "batch_check", {"result": result["status"]})
                 raise ValueError(f"{task.id} 验收未通过（{result['status']}），请检查 {path}")
 
     def execute(task, row):
@@ -665,7 +670,9 @@ def run_batch(executable, config, runner=run_job):
         job_path = directory / (path.name + ".json")
         write_checkpoint(job_path, {"cwd": str(path), "prompt": task.prompt(), "max_resumes": task.max_resumes,
                                     "antigravity": task.antigravity, "routing_type": task.routing_type})
-        if control.is_stopping() or runner(executable, job_path, control) != 0:
+        worker = RunControl(lambda kind, _, details: journal.record(task.id, kind, details))
+        worker.stop = control.stop
+        if control.is_stopping() or runner(executable, job_path, worker) != 0:
             raise ValueError(f"{task.id} 未正常完成，请核对任务检查点")
         with workspace_lock({"cwd": str(path)}):
             worktrees.verify(row, row["base"])
@@ -686,7 +693,7 @@ def run_batch(executable, config, runner=run_job):
         running = {}
         ready = []
         integrated = []
-        with workspace_lock({"cwd": target["path"]}), ThreadPoolExecutor(max_workers=batch.workers) as pool:
+        with journal, workspace_lock({"cwd": target["path"]}), ThreadPoolExecutor(max_workers=batch.workers) as pool:
             try:
                 worktrees.create(root, target)
                 state["status"] = "running"
@@ -702,21 +709,28 @@ def run_batch(executable, config, runner=run_job):
                         row["status"] = "running"
                         save()
                         log(f"派发 {key} · {row['path']}")
+                        journal.record(key, "monitoring", {"routing_type": tasks[key].routing_type})
                         running[pool.submit(execute, tasks[key], row)] = key
                     done, _ = wait(running, return_when=FIRST_COMPLETED)
                     for future in done:
                         key = running.pop(future)
                         row = rows[key]
                         row.update(status="integrating", commit=future.result())
+                        journal.record(key, "integrating")
                         save()
                         with workspace_lock({"cwd": row["path"]}):
-                            target["head"] = worktrees.merge(target, row, tasks[key])
+                            try:
+                                target["head"] = worktrees.merge(target, row, tasks[key])
+                            except worktrees.MergeConflict:
+                                journal.record(key, "merge_conflict")
+                                raise
                         integrated.append(key)
                         for accepted in integrated:
-                            check(tasks[accepted], target["path"])
+                            check(tasks[accepted], target["path"], key)
                         worktrees.verify(target, target["head"], clean=True)
                         row.update(status="integrated", integrated_at=target["head"])
                         save()
+                        journal.record(key, "batch_result", {"state": "integrated"})
                         graph.done(key)
                         log(f"已集成并复测 {key}")
                 if worktrees.git(root, "rev-parse", "HEAD") != base:
@@ -746,6 +760,7 @@ def main():
     commands.add_parser("check-agy", help="检查 agy 路径、版本与接力参数，不发送任务")
     batch = commands.add_parser("batch", help="在独立 worktree 并行执行并集成新任务")
     batch.add_argument("config", type=Path)
+    batch.add_argument("--data-dir", type=Path, default=Path(".dashboard"), help="工作台统计目录")
     batch.add_argument("--allow-local-commits", required=True, action="store_true",
                        help="允许在新建的本地任务分支和集成分支上提交，不推送")
     run = commands.add_parser("run", help="前台监测一个任务")
@@ -766,7 +781,7 @@ def main():
         if args.command == "recover-relay":
             return recover_relay(args.config.resolve())
         if args.command == "batch":
-            return run_batch(args.codex, args.config.resolve())
+            return run_batch(args.codex, args.config.resolve(), data_dir=args.data_dir)
         if args.command == "run":
             return run_job(args.codex, args.config.resolve())
         with AppServer(args.codex, args.socket) as server:

@@ -109,6 +109,14 @@ def create_app(data_dir: Path, codex="codex", *, runner=None, quota_reader=None,
         return {"host": platform.node() or "本机", "checked_at": utc_iso(time.time()),
                 "quota": store.quota()}
 
+    @app.get("/api/analytics")
+    def analytics():
+        try:
+            from dashboard.analytics import snapshot
+            return snapshot(store)
+        except Exception:
+            return JSONResponse({"detail": "统计暂不可用，任务调度不受影响"}, status_code=503)
+
     @app.get("/api/jobs")
     def jobs():
         return store.list_jobs()

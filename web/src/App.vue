@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, PanelsTopLeft, Plus, RefreshCw } from 'lucide-vue-next'
 import { api } from './api'
 import type { Action, CodexProject, DesktopSession, GuardProjectCatalog, Job, JobEvent, Overview, Schedule, SessionGuard } from './api'
+import AnalyticsPanel from './components/AnalyticsPanel.vue'
 import JobDetails from './components/JobDetails.vue'
 import JobEditor from './components/JobEditor.vue'
 import JobList from './components/JobList.vue'
@@ -272,6 +273,7 @@ function openProjectPlans() {
       </summary>
       <QuotaSummary :overview="overview" :loading="loading" />
     </details>
+    <AnalyticsPanel />
     <p v-if="feedback" class="notice notice-success" role="status">{{ feedback }}</p>
     <p v-if="actionError" class="notice notice-error" role="alert">{{ actionError }}</p>
     <SessionGuards ref="workbench" :can-navigate="canNavigate" @catalog="catalog = $event"

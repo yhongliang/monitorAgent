@@ -448,6 +448,9 @@ class RelayTest(unittest.TestCase):
         with patch("relay.executable", return_value="agy"), patch("relay.invoke", return_value=("ok", True)) as run:
             self.assertEqual(monitor.supervise(server, job, self.state, control), 0)
         run.assert_called_once()
+        details = {kind: data for kind, _, data in events}
+        self.assertTrue(details["relay_finished"]["valid"])
+        self.assertEqual(details["completed"]["review"], "passed")
         routes = [(msg, data) for kind, msg, data in events if kind == "agent_route"]
         self.assertEqual([data["agent"] for msg, data in routes], ["agy", "codex"])
         self.assertIn("90%", routes[0][0])
