@@ -7,6 +7,7 @@
   "allow_detached_resume": false,
   "poll_seconds": 30,
   "antigravity": false,
+  "routing_type": "off",
   "max_relays": 0,
   "max_stalled_relays": 0,
   "task_minutes": 0,

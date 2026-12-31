@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { AlertCircle, LoaderCircle, X } from 'lucide-vue-next'
 import { api, guardApi } from '../api'
 import type { DesktopSession, GuardProjectCatalog, Job, JobInput, LiveSession, SessionGuard } from '../api'
-import { newSchedule } from '../format'
+import { newSchedule, routingLabels } from '../format'
 import ScheduleFields from './ScheduleFields.vue'
 
 type Target = 'new' | 'desktop' | 'shared'
@@ -37,6 +37,7 @@ const schedule = ref(newSchedule())
 const resume = ref(false)
 const maxResumes = ref(4)
 const relayEnabled = ref(false)
+const routingType = ref<NonNullable<JobInput['routing_type']>>('off')
 const maxRelays = ref(0)
 const maxStalled = ref(0)
 const taskMinutes = ref(0)
@@ -188,6 +189,7 @@ function submit() {
       allow_detached_resume: existing && detached.value, max_resumes: maxResumes.value,
       antigravity: !existing && relayEnabled.value,
       ...(!existing && relayEnabled.value ? {
+        routing_type: routingType.value,
         max_relays: maxRelays.value, max_stalled_relays: maxStalled.value, task_minutes: taskMinutes.value,
       } : {}),
       schedule: { ...schedule.value, at: schedule.value.mode === 'once' ? schedule.value.at : null,
@@ -253,9 +255,15 @@ const submitLabel = computed(() => method.value === 'plan' && target.value !== '
             <label v-if="target !== 'desktop' && (target === 'shared' || method === 'direct')"><span>任务名称（可选）</span><input v-model="title" maxlength="100"></label>
             <label v-if="target !== 'shared'" class="form-wide"><span>任务指令</span><textarea v-model="prompt" :maxlength="method === 'plan' ? 12000 : target === 'desktop' ? 20000 : 32000" rows="4" placeholder="说明要做的工作和完成标准" required /></label>
             <template v-if="target === 'new' && method === 'direct'">
-              <label class="checkbox form-wide"><input v-model="relayEnabled" type="checkbox"><span>Codex 额度耗尽时交给 Antigravity</span></label>
+              <label class="checkbox form-wide"><input v-model="relayEnabled" type="checkbox"><span>启用 Antigravity 接力</span></label>
               <p v-if="relayEnabled" class="muted form-wide">将任务指令和工作区访问权交给本机 agy，可能消耗 Google 额度。请使用干净的 Git 根目录，指令最多 12000 字。每次接力最多 20 分钟，之后由 Codex 审核并继续。</p>
               <template v-if="relayEnabled">
+                <label class="form-wide"><span>按任务类型分配</span>
+                  <select v-model="routingType">
+                    <option v-for="(label, key) in routingLabels" :key="key" :value="key">{{ label }}</option>
+                  </select>
+                </label>
+                <p v-if="routingType === 'docs' || routingType === 'tests'" class="muted form-wide">首次派发时，任一窗口已用达 90% 即可提前交给 agy。额度耗尽时仍可接力。实际分配原因见任务时间线。</p>
                 <label><span>接力次数上限</span><input v-model.number="maxRelays" type="number" min="0" max="100" required></label>
                 <label><span>连续无改动次数上限</span><input v-model.number="maxStalled" type="number" min="0" max="100" required></label>
                 <label><span>任务总时限（分钟）</span><input v-model.number="taskMinutes" type="number" min="0" max="43200" required></label>

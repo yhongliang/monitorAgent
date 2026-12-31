@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { CalendarDays, ClipboardList, Clock3, FileText, Globe2, Pause, Pencil, Play } from 'lucide-vue-next'
 import type { Action, Job, JobEvent } from '../api'
-import { codexLabels, describeSchedule, displayTime, eventLabels, monitorLabels, tone } from '../format'
+import { codexLabels, describeSchedule, displayTime, eventLabels, monitorLabels, routingLabels, tone } from '../format'
 
 const props = defineProps<{ job: Job | null; events: JobEvent[]; eventError: string; busy: boolean; online: boolean }>()
 const emit = defineEmits<{ action: [action: Action]; edit: [] }>()
@@ -67,7 +67,7 @@ const canPause = computed(() => !!props.job && ['scheduled', 'queued', 'monitori
           <dt>监测状态</dt><dd>{{ monitorLabels[job.monitor_state] }}</dd>
           <dt>Codex 状态</dt><dd>{{ codexLabels[job.codex_state] }}</dd>
           <dt>会话 ID</dt><dd>{{ job.thread_id || '尚未分配' }}</dd>
-          <template v-if="job.limits.antigravity"><dt>额度耗尽时</dt><dd>Antigravity 接力，Codex 复核</dd>
+          <template v-if="job.limits.antigravity"><dt>按任务类型分配</dt><dd>{{ routingLabels[job.limits.routing_type ?? 'off'] }}</dd>
             <dt>接力上限</dt><dd>{{ job.limits.max_relays || '不限' }}</dd>
             <dt>连续无改动上限</dt><dd>{{ job.limits.max_stalled_relays || '不限' }}</dd>
             <dt>任务总时限</dt><dd>{{ job.limits.task_minutes ? job.limits.task_minutes + ' 分钟' : '不限' }}</dd>

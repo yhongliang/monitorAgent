@@ -14,9 +14,11 @@
 
 ## Antigravity 接力（可选）
 
-在「发起任务」选择新会话、直接执行，勾选「Codex 额度耗尽时交给 Antigravity」。CLI 配置使用 `"antigravity": true`。默认关闭，适用于 macOS 和 Windows 上的独立 Git 工作区。详见 [安装、运行与故障恢复](docs/relay.md)。
+在「发起任务」选择新会话、直接执行，勾选「启用 Antigravity 接力」。CLI 配置使用 `"antigravity": true`。默认关闭，适用于 macOS 和 Windows 上的独立 Git 工作区。详见 [安装、运行与故障恢复](docs/relay.md)。
 
 开启接力后可选设接力次数、连续无改动次数和任务总时限，默认均为 0（不限）。用 `python monitor.py check-agy` 检查当前解释器能否找到 agy 及所需参数。详见 [预算与动态等待](docs/quota-strategy.md#接力预算与动态等待)。
+
+V0.6 可在「按任务类型分配」中选择开发、文档、测试或审核。默认关闭类型分配。文档和测试可能在额度耗尽前发送给 agy，详情见[分配条件](docs/quota-strategy.md#按任务类型分配)。运行 `python3 compare_routes.py`（Windows 用 `py -3 compare_routes.py`）可离线比较同组任务。
 
 ## 开发与交接
 

@@ -88,7 +88,8 @@ class Scheduler:
         if kind == "waiting_for_quota":
             quota = data["quota"]
             exhausted = [label for key, label in (("short", "5 小时额度"), ("weekly", "周额度"))
-                         if quota.get(key) and quota[key]["usedPercent"] >= 100]
+                         if type((quota.get(key) or {}).get("usedPercent")) in (int, float)
+                         and quota[key]["usedPercent"] >= 100]
             reason = "、".join(exhausted) + "已耗尽" if exhausted else "官方额度暂不可用"
             message = reason + "，等待下一次检查"
         elif kind == "verifying_quota":

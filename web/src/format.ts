@@ -6,11 +6,18 @@ export const monitorLabels: Record<MonitorState, string> = {
 }
 
 export const codexLabels: Record<CodexState, string> = {
-  idle: '未派发', running: '运行中', quota: '等待额度', approval: '等待审批',
+  relay: '接力中', idle: '未派发', running: '运行中', quota: '等待额度', approval: '等待审批',
   reconnecting: '重新连接', completed: '已完成', attention: '待处理', unknown: '待核对',
 }
 
+export const routingLabels = {
+  off: '关闭，额度耗尽时接力', development: '开发，额度耗尽时接力',
+  docs: '文档，低额度时优先接力', tests: '测试，低额度时优先接力', review: '审核，仅用 Codex',
+}
+
 export const eventLabels: Record<string, string> = {
+  agent_route: '分配原因', relay_started: '接力开始', relay_finished: '接力结束', relay_review: '接力复核',
+  relay_skipped: '跳过接力', relay_unavailable: '接力不可用',
   created: '已创建', schedule: '排期更新', start: '手动开始', enable: '启用排期', pause: '暂停请求',
   queued: '已排队', monitoring: '开始监测', running: 'Codex 运行', approval: '等待审批',
   waiting_for_quota: '等待额度', verifying_quota: '确认额度', review: '模型摘要', reset: '重置卡',
@@ -22,7 +29,7 @@ export const eventLabels: Record<string, string> = {
 }
 
 export const tone: Record<string, string> = {
-  scheduled: 'blue', queued: 'blue', monitoring: 'green', running: 'green', completed: 'green',
+  relay: 'blue', scheduled: 'blue', queued: 'blue', monitoring: 'green', running: 'green', completed: 'green',
   quota: 'amber', approval: 'amber', reconnecting: 'amber', pausing: 'amber', attention: 'amber',
   unknown: 'amber', error: 'red', waiting_for_quota: 'amber', verifying_quota: 'blue', reset: 'blue',
   window_missed: 'amber', interrupted: 'amber',

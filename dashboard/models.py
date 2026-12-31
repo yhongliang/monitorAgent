@@ -94,6 +94,7 @@ class JobInput(Input):
     max_resumes: int = Field(default=4, ge=0, le=30)
     resume_until_complete: bool = False
     antigravity: bool = False
+    routing_type: Literal["off", "development", "docs", "tests", "review"] = "off"
     max_relays: int = Field(default=0, ge=0, le=100, strict=True)
     max_stalled_relays: int = Field(default=0, ge=0, le=100, strict=True)
     task_minutes: int = Field(default=0, ge=0, le=43200, strict=True)
@@ -128,6 +129,8 @@ class JobInput(Input):
         self.socket = self.socket or None
         if bool(self.prompt) == bool(self.thread_id):
             raise ValueError("请输入任务提示或已有线程 ID，两者选一")
+        if self.routing_type != "off" and not self.antigravity:
+            raise ValueError("按任务类型分配需要先启用接力")
         if self.antigravity and (self.thread_id or self.socket or len(self.prompt) > 12000):
             raise ValueError("Antigravity 接力仅支持独立新任务，指令最多 12000 字")
         if self.codex_project_id and self.thread_id:

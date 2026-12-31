@@ -24,8 +24,10 @@ CONTINUE = (
     "请从当前会话的进度继续原任务。先检查工作区和已经完成的步骤，"
     "按原范围完成剩余任务并验证。遇到需要用户决定的事项时停止并报告。"
 )
+ROUTING_TYPES = {"off": "关闭", "development": "开发", "docs": "文档", "tests": "测试", "review": "审核"}
 # Keep legacy card fields readable when loading existing local configurations.
 DEFAULTS = {
+    "routing_type": "off",
     "cwd": ".", "prompt": None, "thread_id": None, "codex_project_id": None, "continuation": CONTINUE,
     "socket": None, "allow_detached_resume": False, "poll_seconds": 30,
     "max_resumes": 4, "resume_until_complete": False, "max_auto_resets": 0, "reserve_reset_cards": 1,
@@ -73,6 +75,11 @@ def load_job(path):
             raise ValueError(f"{key} 必须为 0 至 {maximum} 的整数")
     if type(job["antigravity"]) is not bool:
         raise ValueError("antigravity 必须是布尔值")
+    routing = job["routing_type"]
+    if not isinstance(routing, str) or routing not in ROUTING_TYPES:
+        raise ValueError("routing_type 仅支持 off、development、docs、tests、review")
+    if routing != "off" and not job["antigravity"]:
+        raise ValueError("按任务类型分配需要先启用接力")
     if job["antigravity"] and (job["thread_id"] or job["socket"] or len(job["prompt"]) > 12000):
         raise ValueError("接力仅支持独立新任务，指令最多 12000 字")
     if job["thread_id"] and job["codex_project_id"]:
@@ -191,6 +198,33 @@ def permits_work(quota):
     return quota["allowed"] is True and all(
         quota[k] and type(quota[k].get("usedPercent")) in (int, float) and 0 <= quota[k]["usedPercent"] < 100 for k in ("short", "weekly")
     )
+
+
+def route_agent(job, quota, *, initial=True, eligible=True, verifying=False):
+    """Select a candidate before local CLI, budget and workspace checks."""
+    kind = job.get("routing_type", "off")
+    can_relay = job.get("antigravity") and eligible and kind != "review"
+    used = [(quota[key] or {}).get("usedPercent") for key in ("short", "weekly")]
+    if kind != "off" and not all(type(value) in (int, float) and 0 <= value <= 100 for value in used):
+        return "wait", "额度窗口缺失或无效"
+    if relay.exhausted(quota):
+        if kind == "review":
+            return "wait", "审核仅由 Codex 执行，等待额度恢复"
+        if can_relay:
+            return "agy", "Codex 额度已耗尽"
+        return "wait", "Codex 额度已耗尽，本轮不再接力"
+    if not permits_work(quota):
+        return "wait", "服务尚未确认可用额度"
+    if verifying:
+        return "wait", "等待中断后的额度复查"
+    if kind in ("docs", "tests") and initial and can_relay and max(used) >= 90:
+        window = "5 小时" if used[0] >= used[1] else "周"
+        return "agy", f"首次派发，{window}额度已用 {max(used):g}%，达到 90% 分流阈值"
+    if kind == "review":
+        return "codex", "额度可用，审核仅由 Codex 执行"
+    if not eligible:
+        return "codex", "额度可用，本轮不再接力"
+    return "codex", "两个额度窗口均可用，未触发分流"
 
 
 def bind_account(state, quota):
@@ -356,6 +390,7 @@ def supervise(server, job, state, control=None):
     if (account.get("account") or {}).get("type") != "chatgpt":
         raise ValueError("请用 ChatGPT 账户登录 Codex CLI，确认当前 App Server 的登录方式")
     last_notice = None
+    last_route = None
     while True:
         turn = {}
         goal = None
@@ -481,11 +516,19 @@ def supervise(server, job, state, control=None):
             state.save(limit_marker=marker, retry_after=now + 90)
         remaining_delay = state.data.get("retry_after", 0) - now if usage_limited else 0
         relay_marker = marker or "initial"
-        if (job.get("antigravity") and not goal and not retry_interrupted
-                and relay.exhausted(quota) and state.data.get("relay_marker") != relay_marker):
+        eligible = not goal and not retry_interrupted and state.data.get("relay_marker") != relay_marker
+        agent, reason = route_agent(job, quota, initial=not thread_id, eligible=eligible,
+                                    verifying=remaining_delay > 0)
+        kind = job.get("routing_type", "off")
+        if kind != "off" and last_route != (relay_marker, agent, reason):
+            label = {"wait": "等待", "agy": "拟交给 Antigravity", "codex": "选择 Codex"}[agent]
+            report(control, "agent_route", f"{ROUTING_TYPES[kind]}任务 · {label}，{reason}",
+                   agent=agent, routing_type=kind, reason=reason)
+            last_route = (relay_marker, agent, reason)
+        if agent == "agy":
             relay.handoff(job, state, relay_marker, control, report)
             continue
-        if not permits_work(quota) or remaining_delay > 0:
+        if agent == "wait":
             notice = "verifying_quota" if permits_work(quota) else "waiting_for_quota"
             delay = next_quota_delay(quota, now, job["poll_seconds"], wait_attempts)
             if job.get("antigravity") and not permits_work(quota) and quota_reset_at(quota, now) is None:

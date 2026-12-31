@@ -6,12 +6,12 @@
 stateDiagram-v2
     [*] --> Check
     Check --> Codex : 可执行
-    Check --> Relay : 确认耗尽且允许接力
+    Check --> Relay : 确认耗尽或首次低额度分流且允许接力
     Check --> Wait : 暂不可派发
     Codex --> Check : 额度中止
     Codex --> Done : 普通完成或审核通过
     Codex --> Manual : 验收缺失或异常中断
-    Relay --> Wait : 已收回或客户端缺失
+    Relay --> Check : 已收回或客户端缺失
     Relay --> Manual : 结果不明
     Wait --> Check : 到期复查
     Manual --> Wait : 确认进程退出并恢复交接

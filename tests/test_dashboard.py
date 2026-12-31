@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from dashboard.api import create_app
 from dashboard.models import JobInput, Schedule, next_window
 from dashboard.store import Store
+from dashboard.scheduler import Scheduler
 from monitor import DEFAULTS, MONITOR_PAUSED, RunControl, State, supervise
 
 
@@ -30,16 +31,31 @@ class DashboardTest(unittest.TestCase):
 
     def test_relay_budget_round_trip(self):
         app = create_app(self.store.directory, start_scheduler=False)
-        limits = dict(max_relays=3, max_stalled_relays=2, task_minutes=180)
+        limits = dict(max_relays=3, max_stalled_relays=2, task_minutes=180, routing_type="docs")
         with TestClient(app, base_url="http://127.0.0.1") as client:
             payload = self.data | limits | {"antigravity": True}
             response = client.post("/api/jobs?start=true", json=payload)
             self.assertEqual(response.status_code, 201)
+            self.assertEqual(client.post("/api/jobs", json=self.data | {"routing_type": "docs"}).status_code, 422)
             config = self.store.claim(time.time())[1]
             for key, value in limits.items():
                 self.assertEqual(response.json()["limits"][key], value)
                 self.assertEqual(config[key], value)
                 self.assertEqual(client.post("/api/jobs", json=payload | {key: -1}).status_code, 422)
+
+    def test_routing_events_and_live_relay_state(self):
+        self.store.initialize()
+        job = JobInput(**self.data, antigravity=True, routing_type="docs", resume_until_complete=True)
+        job_id = self.store.create(job, time.time(), start=True)["id"]
+        self.store.claim(time.time())
+        scheduler = Scheduler(self.store, "unused")
+        scheduler.observe(job_id, "waiting_for_quota", "检查额度", {"quota": {"short": {"usedPercent": None}}})
+        scheduler.observe(job_id, "agent_route", "文档任务 · 达到分流阈值", {"agent": "agy", "routing_type": "docs"})
+        self.assertEqual(self.store.events(job_id, 1)[0]["details"]["agent"], "agy")
+        scheduler.observe(job_id, "relay_started", "接力开始", {})
+        self.assertEqual(self.store.job(job_id)["codex_state"], "relay")
+        self.store.recover(time.time())
+        self.assertEqual(self.store.job(job_id)["monitor_state"], "attention")
 
     def test_project_job_can_be_created_and_queued_atomically(self):
         app = create_app(self.store.directory, start_scheduler=False)

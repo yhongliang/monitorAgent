@@ -128,6 +128,7 @@ def public_job(row):
     config = json.loads(result.pop("config"))
     result["schedule"] = json.loads(result["schedule"])
     result["limits"] = {"antigravity": config.get("antigravity", False),
+                        "routing_type": config.get("routing_type", "off"),
                         "max_relays": config.get("max_relays", 0),
                         "max_stalled_relays": config.get("max_stalled_relays", 0),
                         "task_minutes": config.get("task_minutes", 0),
@@ -299,7 +300,8 @@ class Store:
             return row["thread_id"] is None
         except (OSError, ValueError):
             return False
-        return isinstance(saved, dict) and not saved.get("dispatch") and saved.get("thread_id") == row["thread_id"]
+        return (isinstance(saved, dict) and not saved.get("dispatch") and not saved.get("relay_active")
+                and saved.get("thread_id") == row["thread_id"])
 
     def recover(self, now):
         with self.connect(write=True) as con:
@@ -401,7 +403,7 @@ class Store:
 
     def progress(self, job_id, now, kind, message, details):
         codex = {
-            "relay_started": "quota", "relay_finished": "quota",
+            "relay_started": "relay", "relay_finished": "quota",
             "running": "running", "approval": "approval", "waiting_for_quota": "quota",
             "verifying_quota": "quota", "completed": "completed", "reconnecting": "reconnecting",
             "manual_check": "attention", "resume_limit": "attention", "paused": "attention",

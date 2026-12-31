@@ -408,3 +408,80 @@ class RelayTest(unittest.TestCase):
         args = run.call_args.args[0]
         self.assertLess(len(subprocess.list2cmdline(args).encode("utf-16-le")), 65534)
         self.assertTrue(args[-1].endswith(self.job["prompt"]))
+
+    def test_routing_cli_compatibility(self):
+        config = self.root / "job.json"
+        for routing in monitor.ROUTING_TYPES:
+            config.write_text(json.dumps(self.job | {"routing_type": routing}), encoding="utf-8")
+            self.assertEqual(monitor.load_job(config)["routing_type"], routing)
+        config.write_text('{"prompt":"test"}', encoding="utf-8")
+        self.assertEqual(monitor.load_job(config)["routing_type"], "off")
+        for fields in ({"routing_type": "other"}, {"routing_type": []},
+                       {"antigravity": False, "routing_type": "tests"}):
+            config.write_text(json.dumps(self.job | fields), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                monitor.load_job(config)
+
+    def test_routing_boundaries_and_unknown_quota(self):
+        job = self.job | {"routing_type": "tests"}
+        quota = {"short": {"usedPercent": 5}, "weekly": {"usedPercent": 90}, "allowed": True}
+        self.assertEqual(monitor.route_agent(job, quota)[0], "agy")
+        self.assertEqual(monitor.route_agent(job, quota, verifying=True)[0], "wait")
+        self.assertEqual(monitor.route_agent(job, quota, eligible=False)[0], "codex")
+        self.assertEqual(monitor.route_agent(job, quota, initial=False)[0], "codex")
+        self.assertEqual(monitor.route_agent(job | {"routing_type": "off"}, quota)[0], "codex")
+        for value in (None, False, -1, 101, "100", float("nan")):
+            invalid = quota | {"short": {"usedPercent": value}, "weekly": {"usedPercent": 100}}
+            self.assertEqual(monitor.route_agent(job, invalid)[0], "wait")
+        full = quota | {"weekly": {"usedPercent": 100}}
+        self.assertEqual(monitor.route_agent(job, full, eligible=False)[0], "wait")
+        self.assertEqual(monitor.route_agent(job | {"routing_type": "review"}, full)[0], "wait")
+
+    def test_early_route_once_then_codex_verifies(self):
+        job = self.job | {"routing_type": "docs"}
+        low = rate_limits(short=90, allowed=True)
+        server = Mock()
+        server.call.side_effect = [self.auth, low, low, {"thread": self.thread}, {"turn": self.done},
+                                   *self.read(self.done), self.result("RELAY_VERIFIED")]
+        events = []
+        control = monitor.RunControl(lambda kind, msg, data: events.append((kind, msg, data)))
+        with patch("relay.executable", return_value="agy"), patch("relay.invoke", return_value=("ok", True)) as run:
+            self.assertEqual(monitor.supervise(server, job, self.state, control), 0)
+        run.assert_called_once()
+        routes = [(msg, data) for kind, msg, data in events if kind == "agent_route"]
+        self.assertEqual([data["agent"] for msg, data in routes], ["agy", "codex"])
+        self.assertIn("90%", routes[0][0])
+        self.assertEqual(self.state.data["memory"]["verified_turn"], "R")
+        self.assertEqual(self.state.data["relay_marker"], "initial")
+
+    def test_review_waits_without_relay_and_deduplicates_reason(self):
+        server = Mock()
+        server.call.side_effect = [self.auth, rate_limits(), rate_limits(), self.ok,
+                                   {"thread": self.thread}, {"turn": self.done}, *self.read(self.done)]
+        observe = Mock()
+        control = monitor.RunControl(observe)
+        with patch.object(control.stop, "wait"), patch("relay.handoff", side_effect=AssertionError):
+            self.assertEqual(monitor.supervise(server, self.job | {"routing_type": "review"},
+                                                self.state, control), 0)
+        routes = [call.args[2]["agent"] for call in observe.call_args_list if call.args[0] == "agent_route"]
+        self.assertEqual(routes, ["wait", "codex"])
+
+    def test_early_route_missing_cli_falls_back_without_review(self):
+        server = Mock()
+        low = rate_limits(short=94, allowed=True)
+        server.call.side_effect = [self.auth, low, low, {"thread": self.thread},
+                                   {"turn": self.done}, *self.read(self.done)]
+        with patch("relay.executable", return_value=None) as find:
+            self.assertEqual(monitor.supervise(server, self.job | {"routing_type": "tests"}, self.state), 0)
+        find.assert_called_once()
+        self.assertNotIn("relay_count", self.state.data)
+        self.assertNotIn("review_pending", self.state.data)
+
+    def test_offline_comparison(self):
+        from compare_routes import compare
+        with patch("relay.invoke", side_effect=AssertionError), patch("monitor.AppServer", side_effect=AssertionError):
+            data = compare()
+        self.assertEqual(data["changed"], 3)
+        self.assertEqual(data["counts"]["baseline"], {"codex": 5, "agy": 2, "wait": 2})
+        self.assertEqual(data["counts"]["routed"], {"codex": 3, "agy": 3, "wait": 3})
+        self.assertTrue(all(row[key]["reason"] for row in data["tasks"] for key in ("baseline", "routed")))

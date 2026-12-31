@@ -1,5 +1,5 @@
 export type MonitorState = 'draft' | 'scheduled' | 'queued' | 'monitoring' | 'pausing' | 'paused' | 'completed' | 'attention' | 'error'
-export type CodexState = 'idle' | 'running' | 'quota' | 'approval' | 'reconnecting' | 'completed' | 'attention' | 'unknown'
+export type CodexState = 'relay' | 'idle' | 'running' | 'quota' | 'approval' | 'reconnecting' | 'completed' | 'attention' | 'unknown'
 export type Action = 'start' | 'pause' | 'enable'
 
 export interface Schedule {
@@ -13,6 +13,7 @@ export interface Schedule {
 
 export interface Limits {
   antigravity?: boolean
+  routing_type?: 'off' | 'development' | 'docs' | 'tests' | 'review'
   max_relays?: number
   max_stalled_relays?: number
   task_minutes?: number
