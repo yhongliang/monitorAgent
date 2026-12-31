@@ -7,13 +7,13 @@
 ## 已完成
 
 - 接力开关、额度判定、串行派发、同一中断去重、审核标记和人工恢复已实现。
-- 本地 Python 64 项测试通过，前端生产构建通过。客户端使用模拟响应。
+- 本地 macOS 验证 e8f1371，执行 python3 -m unittest discover -s tests 共 70 项通过，npm --prefix web run build 通过。模拟客户端覆盖重启、异常退出、HEAD 漂移、错误回合和再次耗尽。详见 [验收记录](testing.md#本地验证记录)。
 - 已配置 macOS 与 Windows 工作流。架构、实施、协议和换机说明已补齐。
 
 ## 下一位开发者
 
 1. 在两平台核对 [自动化检查](testing.md) 结果，记录运行链接及失败用例。Windows 实机尚未验证。
-2. 安装并登录官方客户端，检查 codex login status、agy --version 和沙箱。此前本机未找到 agy，Codex 真实额度读取尚未验证。
+2. 安装并登录官方客户端，检查 codex login status、agy --version 和沙箱。应用内 Codex 已确认 ChatGPT 登录，App Server 启动受限，额度读取未通过。本机未找到 agy。
 3. 用独立测试仓库记录首次无额度、中途耗尽、恢复审核及异常退出的证据。真实订阅联调尚未完成。
 4. 验收后再进入预算控制和上下文压缩，见 [实施计划](implementation-plan.md)。当前没有跨设备锁或运行中线程迁移。
 

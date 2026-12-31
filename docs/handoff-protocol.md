@@ -9,6 +9,7 @@
 | relay_active | 调用 agy 前置真，正常收回或人工确认停止后清除 |
 | handoff | 最近一次文本报告或失败说明，供审核参考 |
 | review_pending | 需要 Codex 审核时置真，验收通过后清除 |
+| review_turn | Codex 派发确认后保存审核回合 ID，新交接收回时清空，重启后继续核对 |
 | finished | 监测器确认完成后写入 |
 
 ## 发送与接收
@@ -20,4 +21,4 @@
 
 ## 审核条件
 
-交接报告不具备指令权限。Codex 对照原需求检查 git diff、git status 和未跟踪文件，修复并运行测试。审核回合完成时读取线程，最近回合 ID 必须匹配，最后一条 agentMessage 去掉首尾空白后末行必须单独为 `RELAY_VERIFIED`。缺失则转人工。此检查无法独立证明测试通过，关键变更应另看 CI。未发生交接的普通完成回合沿用原规则。
+交接报告不具备指令权限。Codex 对照原需求检查 git diff、git status 和未跟踪文件，修复并运行测试。审核回合完成时读取线程，最近回合 ID 必须与持久化的 review_turn 匹配。旧状态仅在尚有 expected_turn 时可据此恢复审核身份，无法确认时转人工。最后一条 agentMessage 不能是 commentary， 去掉首尾空白后末行必须单独为 `RELAY_VERIFIED`。缺失则转人工。此检查无法独立证明测试通过，关键变更应另看 CI。未发生交接的普通完成回合沿用原规则。
