@@ -71,3 +71,9 @@
 - [Vite 环境要求](https://vite.dev/guide/)
 - [FastAPI](https://fastapi.tiangolo.com/)
 - [SQLite](https://sqlite.org/about.html)
+
+## 双 Agent 执行层
+
+新直接任务可选接力。工作台负责排期和展示，monitor.py 统一判断额度与回合，relay.py 负责 Git 基线、agy 子进程和验收。SQLite 存工作台信息，任务 JSON 保存派发检查点。调度器和目标目录应在同一设备。
+
+参阅 [组件关系与并发边界](agent-orchestration.md)、[状态机](state-machine.md)、[交接协议](handoff-protocol.md)、[上下文管理](context-management.md) 和 [额度策略](quota-strategy.md)。

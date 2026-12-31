@@ -8,6 +8,13 @@
 
 在「发起任务」选择新会话、直接执行，勾选「Codex 额度耗尽时交给 Antigravity」。CLI 配置使用 `"antigravity": true`。默认关闭，适用于 macOS 和 Windows 上的独立 Git 工作区。详见 [安装、运行与故障恢复](docs/relay.md)。
 
+## 开发与交接
+
+换设备先看 [当前进度](docs/progress.md) 和 [跨平台同步](docs/cross-platform.md)。开发前阅读 [协作约定](AGENTS.md)。
+
+- 规划与验收见 [版本路线](docs/roadmap.md)、[变更记录](CHANGELOG.md)、[测试矩阵](docs/testing.md) 和 [优化方案](docs/optimization.md)。
+- 执行机制见 [编排架构](docs/agent-orchestration.md)、[状态机](docs/state-machine.md)、[交接协议](docs/handoff-protocol.md)、[额度策略](docs/quota-strategy.md) 和 [上下文管理](docs/context-management.md)。
+
 ## 网页控制台
 
 本地网页提供任务列表、立即监测、一次或每日跨午夜排期、暂停、额度总览和事件记录。后台继续使用项目已有的命令行监测逻辑。完成构建后，用 `python -m dashboard` 启动并打开 [本机控制台](http://127.0.0.1:8765)。

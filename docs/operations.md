@@ -79,3 +79,7 @@ macOS 上可用 `caffeinate -i .venv/bin/python -m dashboard` 在运行期间防
 python -m unittest discover -s tests -v
 npm --prefix web run build
 ```
+
+## 接力与换机
+
+按 [接力手册](relay.md) 配置和恢复，按 [跨平台说明](cross-platform.md) 切换开发设备。派发结果未知时先检查进程和 Git 基线，避免直接重启产生重复写入。
