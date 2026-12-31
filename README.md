@@ -20,6 +20,10 @@
 
 V0.6 可在「按任务类型分配」中选择开发、文档、测试或审核。默认关闭类型分配。文档和测试可能在额度耗尽前发送给 agy，详情见[分配条件](docs/quota-strategy.md#按任务类型分配)。运行 `python3 compare_routes.py`（Windows 用 `py -3 compare_routes.py`）可离线比较同组任务。
 
+## 并行批次（可选）
+
+使用 [批次配置示例](batch.example.json) 和 [并行运行手册](docs/parallel.md) 在独立 Git worktree 上执行多个新任务。无依赖项并行，依赖项等待前置任务完成集成和复测。发生冲突时停止自动合并并保留现场。原工作台队列保持串行。
+
 ## 开发与交接
 
 换设备先看 [当前进度](docs/progress.md) 和 [跨平台同步](docs/cross-platform.md)。开发前阅读 [协作约定](AGENTS.md)。

@@ -147,19 +147,23 @@ class State:
 
     def save(self, **changes):
         self.data.update(changes)
-        temp = self.path.with_suffix(".tmp")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(self.data, file, ensure_ascii=False, indent=2)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temp, self.path)
-        if os.name != "nt":
-            fd = os.open(self.path.parent, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        write_checkpoint(self.path, self.data)
+
+
+def write_checkpoint(path, data):
+    temp = path.with_suffix(".tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp, path)
+    if os.name != "nt":
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def limits(server):
@@ -629,11 +633,121 @@ def run_job(executable, path, control=None):
                     time.sleep(delay)
 
 
+def run_batch(executable, config, runner=run_job):
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from dashboard.verification import run_check
+    import worktrees
+
+    batch = worktrees.Batch.model_validate_json(config.read_bytes())
+    graph = batch.graph()
+    root = (config.parent / Path(batch.cwd).expanduser()).resolve(strict=True)
+    directory = root.parent / f".{root.name}-batch-{batch.id}"
+    prefix = "monitor/" + batch.id
+    tasks = {item.id: item for item in batch.tasks}
+    rows = {key: {"path": str(directory / f"t{i}"), "branch": f"{prefix}/t{i}",
+                  "depends_on": item.depends_on, "status": "pending"}
+            for i, (key, item) in enumerate(tasks.items(), 1)}
+    target = {"path": str(directory / "integration"), "branch": prefix + "/integration"}
+    state = {"status": "preparing", "integration": target, "tasks": rows}
+    control = RunControl(lambda *_: None)
+
+    def save():
+        write_checkpoint(directory / "batch.json", state)
+
+    def check(task, path):
+        for argv in task.checks:
+            result = run_check(argv, Path(path), control)
+            if result["status"] != "passed":
+                raise ValueError(f"{task.id} 验收未通过（{result['status']}），请检查 {path}")
+
+    def execute(task, row):
+        path = Path(row["path"])
+        job_path = directory / (path.name + ".json")
+        write_checkpoint(job_path, {"cwd": str(path), "prompt": task.prompt(), "max_resumes": task.max_resumes,
+                                    "antigravity": task.antigravity, "routing_type": task.routing_type})
+        if control.is_stopping() or runner(executable, job_path, control) != 0:
+            raise ValueError(f"{task.id} 未正常完成，请核对任务检查点")
+        with workspace_lock({"cwd": str(path)}):
+            worktrees.verify(row, row["base"])
+            worktrees.check_files(path, task)
+            check(task, path)
+            if control.is_stopping():
+                raise ValueError("批次已停止")
+            return worktrees.snapshot(row, task)
+
+    with workspace_lock({"cwd": str(root)}):
+        base = worktrees.baseline(root, prefix)
+        if directory.exists():
+            raise ValueError(f"批次目录已存在，禁止重复派发，请核对 {directory}")
+        directory.mkdir(mode=0o700)
+        target.update(base=base, head=base)
+        save()
+        log(f"批次现场 {directory}")
+        running = {}
+        ready = []
+        integrated = []
+        with workspace_lock({"cwd": target["path"]}), ThreadPoolExecutor(max_workers=batch.workers) as pool:
+            try:
+                worktrees.create(root, target)
+                state["status"] = "running"
+                while graph.is_active():
+                    ready.extend(graph.get_ready())
+                    while ready and len(running) < batch.workers:
+                        key = ready.pop(0)
+                        row = rows[key]
+                        worktrees.verify(target, target["head"], clean=True)
+                        row.update(status="preparing", base=target["head"] if tasks[key].depends_on else base)
+                        save()
+                        worktrees.create(root, row)
+                        row["status"] = "running"
+                        save()
+                        log(f"派发 {key} · {row['path']}")
+                        running[pool.submit(execute, tasks[key], row)] = key
+                    done, _ = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        key = running.pop(future)
+                        row = rows[key]
+                        row.update(status="integrating", commit=future.result())
+                        save()
+                        with workspace_lock({"cwd": row["path"]}):
+                            target["head"] = worktrees.merge(target, row, tasks[key])
+                        integrated.append(key)
+                        for accepted in integrated:
+                            check(tasks[accepted], target["path"])
+                        worktrees.verify(target, target["head"], clean=True)
+                        row.update(status="integrated", integrated_at=target["head"])
+                        save()
+                        graph.done(key)
+                        log(f"已集成并复测 {key}")
+                if worktrees.git(root, "rev-parse", "HEAD") != base:
+                    raise ValueError("原仓库 HEAD 已变化，请人工核对")
+                state["status"] = "completed"
+                save()
+            except BaseException as error:
+                control.stop.set()
+                reason = str(error) if isinstance(error, ValueError) else type(error).__name__
+                state.update(status="manual", reason=reason)
+                for row in rows.values():
+                    if row["status"] == "pending":
+                        row["status"] = "blocked"
+                    elif row["status"] != "integrated":
+                        row["status"] = "manual"
+                save()
+                log(f"批次停止，保留现场 {directory}，等待人工核对")
+                raise
+    log(f"全部验收通过，请核对本地集成分支 {target['branch']}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", default="codex", help="Codex CLI 可执行文件")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-agy", help="检查 agy 路径、版本与接力参数，不发送任务")
+    batch = commands.add_parser("batch", help="在独立 worktree 并行执行并集成新任务")
+    batch.add_argument("config", type=Path)
+    batch.add_argument("--allow-local-commits", required=True, action="store_true",
+                       help="允许在新建的本地任务分支和集成分支上提交，不推送")
     run = commands.add_parser("run", help="前台监测一个任务")
     run.add_argument("config", type=Path)
     recover = commands.add_parser("recover-relay", help="确认 agy 已退出，保留变更并转交 Codex")
@@ -651,6 +765,8 @@ def main():
             return 0
         if args.command == "recover-relay":
             return recover_relay(args.config.resolve())
+        if args.command == "batch":
+            return run_batch(args.codex, args.config.resolve())
         if args.command == "run":
             return run_job(args.codex, args.config.resolve())
         with AppServer(args.codex, args.socket) as server:
