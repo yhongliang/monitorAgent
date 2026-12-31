@@ -1,10 +1,12 @@
 # 开发交接 · 2026-12-31
 
-开发分支 feature/antigravity-relay，起点 a3064fb。[V0.7](roadmap.md) 已完成本地实现，V0.2 至 V0.7 仍需真实客户端与双平台联调。先核对本地分支和最新提交，避免把历史记录当作新设备的验证结果。
+开发分支 feature/antigravity-relay，起点 a3064fb。[V0.8](roadmap.md) 已完成本地实现，V0.2 至 V0.8 仍需真实客户端与双平台联调。先核对本地分支和最新提交，避免把历史记录当作新设备的验证结果。
 
 换设备或开启新会话时，可直接复制 [新会话续开发提示词](../README.md#新会话续开发提示词)。
 
 ## 已完成
+
+- 2026-12-31，feature/antigravity-relay，基于交接提交 cc7fe80，代码提交 4405a46。在正式开发目录完成[统计与分析面板](operations.md#统计与分析)及批次事件采集。macOS Python 3.13.5 执行 `.venv/bin/python -m unittest discover -s tests` 通过 110 项，`npm --prefix web run build` 通过。独立组件模拟渲染通过，未启动工作台。详见[V0.8 验收记录](testing.md#v08-验收记录)。当前环境未找到独立 agy，真实双客户端及 Windows 验收待补。
 
 - 2026-12-31，feature/antigravity-relay，代码提交 6afbd7f。新增 [CLI 并行批次](parallel.md)，支持独立工作树、依赖检查、限并发、串行集成与冲突转人工。工作台原有计划仍串行。macOS 上 Python 3.11 与另一份快进同步的 Python 3.13 环境分别执行全量测试，均通过 102 项，两处 npm --prefix web run build 均通过。详见[验收记录](testing.md#v07-验收记录)。check-agy 未找到独立 CLI，真实客户端和 Windows 验收仍待补齐。
 
@@ -25,7 +27,8 @@
 2. 在已启用 agy 的终端运行 python monitor.py check-agy，并检查实际沙箱。应用内 Codex 已确认 ChatGPT 登录，App Server 启动受限，额度读取未通过。需确认独立 CLI 的绝对路径并在调度器环境设置 MONITOR_AGY。
 3. 用独立测试仓库记录首次无额度、中途耗尽、恢复审核及异常退出的证据。真实订阅联调尚未完成。
 4. 补验预算上限、连续交接和重启后逐行核对验收项，随后用相同仓库和验收条件实测 V0.6 的首轮通过率、返工次数和耗时。
-5. 用独立仓库复验 V0.7 批次与人工冲突处理。当前没有跨设备锁或运行中线程迁移。下一阶段按[实施计划](implementation-plan.md)实施 V0.8 统计面板，按任务追溯事件，区分实测、估算和未知值，统计失败不影响派发。
+5. 用独立仓库复验 V0.7 批次与人工冲突处理。当前没有跨设备锁或运行中线程迁移。核对 V0.8 的批次任务、事件和状态与 batch.json 一致。
+6. 获得启动授权后，在桌面与窄屏浏览器核对指标筛选、时间线和统计异常提示。按[版本路线](roadmap.md)准备 V0.9 两平台 24 小时耐久验证。
 
 ## 交班记录格式
 
