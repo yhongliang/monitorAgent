@@ -1,9 +1,63 @@
 """One bounded Antigravity handoff per confirmed Codex quota interruption."""
+import hashlib
 import json
+import time
 import os
 from pathlib import Path
 import shutil
 import subprocess
+
+
+BUDGET_LIMITS = {"max_relays": 100, "max_stalled_relays": 100, "task_minutes": 43200}
+
+
+def remaining(job, state, now):
+    minutes = job.get("task_minutes", 0)
+    if not job.get("antigravity") or not minutes:
+        return None
+    if "budget_start" not in state.data:
+        state.save(budget_start=now)
+    return max(0, state.data["budget_start"] + minutes * 60 - now)
+
+
+def blocked(job, state):
+    for key, counter, label in (("max_relays", "relay_count", "接力次数"),
+                                ("max_stalled_relays", "stalled_relays", "连续无改动次数")):
+        limit = job.get(key, 0)
+        if limit and state.data.get(counter, 0) >= limit:
+            return f"{label}已达上限 {limit}，等待 Codex"
+    return None
+
+
+def workspace_digest(cwd):
+    """Compare tracked changes and non-ignored new files without touching the index."""
+    root = Path(cwd).resolve()
+    digest = hashlib.sha256()
+    for args in (["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD"],
+                 ["ls-files", "--others", "--exclude-standard", "-z"]):
+        try:
+            names = subprocess.check_output(["git", *args], cwd=cwd, timeout=20)
+        except subprocess.SubprocessError as error:
+            raise ValueError("无法核对工作区改动，请检查 Git 状态和接力记录") from error
+        for raw in names.split(b"\0"):
+            if not raw:
+                continue
+            path = Path(cwd) / os.fsdecode(raw)
+            if not path.parent.resolve().is_relative_to(root):
+                raise ValueError("变更路径指向工作区外，无法自动判断进度")
+            digest.update(raw + b"\0")
+            if path.is_symlink():
+                digest.update(b"link" + os.fsencode(os.readlink(path)))
+            elif path.is_file():
+                digest.update(str(path.stat().st_mode).encode())
+                content = hashlib.sha256()
+                with path.open("rb") as file:
+                    for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                        content.update(chunk)
+                digest.update(content.digest())
+            else:
+                digest.update(b"absent-or-directory")
+    return digest.digest()
 
 
 def exhausted(quota):
@@ -61,10 +115,40 @@ def verified(server, thread_id, turn_id):
 
 
 def executable():
-    path = shutil.which(os.environ.get("MONITOR_AGY") or "agy")
-    if not path or not Path(path).is_absolute() or (os.name == "nt" and not path.lower().endswith(".exe")):
-        return None
-    return path
+    configured = os.environ.get("MONITOR_AGY")
+    name = "agy.exe" if os.name == "nt" else "agy"
+    candidates = [configured] if configured else [
+        name, str(Path.home() / ".local" / "bin" / name),
+        str(Path.home() / ".antigravity" / "bin" / name),
+    ]
+    for candidate in candidates:
+        path = shutil.which(candidate)
+        if path and Path(path).is_absolute() and (os.name != "nt" or path.lower().endswith(".exe")):
+            return path
+    return None
+
+
+def check_cli():
+    path = executable()
+    if not path:
+        raise ValueError("未找到 agy，请将 MONITOR_AGY 设为 CLI 的绝对路径")
+
+    def read(flag):
+        try:
+            result = subprocess.run([path, flag], capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", stdin=subprocess.DEVNULL, timeout=10, check=True)
+        except subprocess.SubprocessError as error:
+            raise ValueError(f"agy {flag} 检查失败，请在终端核对版本") from error
+        return (result.stdout + "\n" + result.stderr).strip()
+
+    version = read("--version")
+    help_text = read("--help")
+    flags = set(help_text.replace(",", " ").replace("=", " ").split())
+    missing = [flag for flag in ("--sandbox", "--output-format", "--print-timeout", "-p")
+               if flag not in flags]
+    if missing:
+        raise ValueError("agy 帮助中未确认参数 " + ", ".join(missing))
+    return {"path": path, "version": version[:200], "flags": "ok"}
 
 
 def invoke(path, job, base):
@@ -99,6 +183,11 @@ def invoke(path, job, base):
 
 
 def handoff(job, state, marker, control, report):
+    reason = blocked(job, state)
+    if reason:
+        state.save(relay_marker=marker)
+        report(control, "relay_skipped", reason)
+        return
     path = executable()
     if not path:
         state.save(relay_marker=marker)
@@ -109,13 +198,24 @@ def handoff(job, state, marker, control, report):
     if control and control.is_stopping():
         return
     baseline(job, state)
-    state.save(relay_marker=marker, relay_active=True)
-    report(control, "relay_started", "Antigravity 已接手，最多运行 20 分钟")
+    before = workspace_digest(job["cwd"]) if job.get("max_stalled_relays") else None
+    if job.get("task_minutes") and not remaining(job, state, int(time.time())):
+        return
+    if control and control.is_stopping():
+        return
+    count = state.data.get("relay_count", 0) + 1
+    state.save(relay_marker=marker, relay_active=True, relay_count=count)
+    report(control, "relay_started", f"Antigravity 第 {count} 次接手，最多运行 20 分钟")
     try:
         summary, ok = invoke(path, job, state.data["base"])
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise ValueError("Antigravity 派发结果未确认，请检查进程和工作区后恢复") from exc
     baseline(job, state)
-    state.save(relay_active=False, handoff=summary, review_pending=True, review_turn=None)
+    stalled = 0
+    if before is not None and workspace_digest(job["cwd"]) == before:
+        stalled = state.data.get("stalled_relays", 0) + 1
+    state.save(relay_active=False, handoff=summary, review_pending=True, review_turn=None,
+               stalled_relays=stalled)
+    progress = f"，连续 {stalled} 次无改动" if stalled else ""
     report(control, "relay_finished", ("Antigravity 已交接" if ok else "Antigravity 本轮未成功")
-           + "，等待 Codex 审核并继续")
+           + progress + "，等待 Codex 审核并继续")

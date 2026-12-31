@@ -128,6 +128,9 @@ def public_job(row):
     config = json.loads(result.pop("config"))
     result["schedule"] = json.loads(result["schedule"])
     result["limits"] = {"antigravity": config.get("antigravity", False),
+                        "max_relays": config.get("max_relays", 0),
+                        "max_stalled_relays": config.get("max_stalled_relays", 0),
+                        "task_minutes": config.get("task_minutes", 0),
                         "max_resumes": config["max_resumes"], "max_auto_resets": 0,
                         "resume_until_complete": config.get("resume_until_complete", False),
                         "reserve_reset_cards": config.get("reserve_reset_cards", 1)}

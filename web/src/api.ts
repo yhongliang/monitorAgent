@@ -13,6 +13,9 @@ export interface Schedule {
 
 export interface Limits {
   antigravity?: boolean
+  max_relays?: number
+  max_stalled_relays?: number
+  task_minutes?: number
   max_resumes: number
   resume_until_complete?: boolean
 }

@@ -37,6 +37,9 @@ const schedule = ref(newSchedule())
 const resume = ref(false)
 const maxResumes = ref(4)
 const relayEnabled = ref(false)
+const maxRelays = ref(0)
+const maxStalled = ref(0)
+const taskMinutes = ref(0)
 const sharedThread = ref('')
 const socket = ref('')
 const detached = ref(false)
@@ -184,6 +187,9 @@ function submit() {
       socket: existing && socket.value.trim() ? socket.value.trim() : null,
       allow_detached_resume: existing && detached.value, max_resumes: maxResumes.value,
       antigravity: !existing && relayEnabled.value,
+      ...(!existing && relayEnabled.value ? {
+        max_relays: maxRelays.value, max_stalled_relays: maxStalled.value, task_minutes: taskMinutes.value,
+      } : {}),
       schedule: { ...schedule.value, at: schedule.value.mode === 'once' ? schedule.value.at : null,
         start: schedule.value.mode === 'daily' ? schedule.value.start : null,
         end: schedule.value.mode === 'daily' ? schedule.value.end : null },
@@ -249,6 +255,12 @@ const submitLabel = computed(() => method.value === 'plan' && target.value !== '
             <template v-if="target === 'new' && method === 'direct'">
               <label class="checkbox form-wide"><input v-model="relayEnabled" type="checkbox"><span>Codex 额度耗尽时交给 Antigravity</span></label>
               <p v-if="relayEnabled" class="muted form-wide">将任务指令和工作区访问权交给本机 agy，可能消耗 Google 额度。请使用干净的 Git 根目录，指令最多 12000 字。每次接力最多 20 分钟，之后由 Codex 审核并继续。</p>
+              <template v-if="relayEnabled">
+                <label><span>接力次数上限</span><input v-model.number="maxRelays" type="number" min="0" max="100" required></label>
+                <label><span>连续无改动次数上限</span><input v-model.number="maxStalled" type="number" min="0" max="100" required></label>
+                <label><span>任务总时限（分钟）</span><input v-model.number="taskMinutes" type="number" min="0" max="43200" required></label>
+                <p class="muted form-wide">0 表示不限。次数达到上限后只等 Codex。总时限包含等待和离线时间，到期停止新派发，不中断正在执行的回合。</p>
+              </template>
             </template>
             <label v-if="target === 'desktop' && method === 'direct'" class="checkbox form-wide"><input v-model="resume" type="checkbox"><span>额度自然恢复后自动续跑普通回合</span></label>
           </div>

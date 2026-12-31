@@ -232,3 +232,105 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(state.data["review_turn"], "R")
         self.assertFalse(state.data["review_pending"])
         self.assertTrue(state.data["finished"])
+
+    def test_relay_budget_persists_and_still_allows_codex(self):
+        self.job["max_relays"] = 1
+        with patch("relay.executable", return_value="agy"), patch("relay.invoke", return_value=("ok", True)) as invoke:
+            relay.handoff(self.job, self.state, "initial", None, Mock())
+            state = monitor.State(self.state.path, self.job)
+            state.save(thread_id="T", review_turn="F", limit_marker="F", retry_after=NOW - 1)
+            server = Mock()
+            server.call.side_effect = [
+                self.auth, *self.read(self.failed), rate_limits(), *self.read(self.failed), self.ok,
+                {"thread": self.thread}, *self.read(self.failed), {"turn": self.done},
+                *self.read(self.done), self.result("RELAY_VERIFIED"),
+            ]
+            with patch("monitor.time.time", return_value=NOW):
+                self.assertEqual(monitor.supervise(server, self.job, state), 0)
+            invoke.assert_called_once()
+            self.assertEqual(state.data["relay_count"], 1)
+            self.assertTrue(state.data["finished"])
+
+    def test_no_change_budget_tracks_content_across_restarts(self):
+        self.job["max_stalled_relays"] = 2
+        def work(*args):
+            if invoke.call_count in (2, 4):
+                (self.repo / "进度.txt").write_text(str(invoke.call_count), encoding="utf-8")
+            return "ok", True
+        with patch("relay.executable", return_value="agy"), patch("relay.invoke", side_effect=work) as invoke:
+            for index, expected in enumerate([1, 0, 1, 0, 1, 2, 2]):
+                state = monitor.State(self.state.path, self.job)
+                relay.handoff(self.job, state, str(index), None, Mock())
+                self.assertEqual(state.data["stalled_relays"], expected)
+            self.assertEqual(invoke.call_count, 6)
+            self.assertEqual(state.data["relay_count"], 6)
+
+    def test_task_deadline_limits_wait_and_survives_reboot(self):
+        self.job["task_minutes"] = 1
+        clock = [NOW]
+        server = Mock()
+        server.call.side_effect = [self.auth, rate_limits(), rate_limits()]
+        def advance(seconds):
+            self.assertEqual(seconds, 60)
+            clock[0] += seconds
+        with patch("monitor.time.time", side_effect=lambda: clock[0]), patch("monitor.time.sleep", side_effect=advance), \
+                patch("relay.executable", return_value=None):
+            self.assertEqual(monitor.supervise(server, self.job, self.state), 2)
+            reloaded = monitor.State(self.state.path, self.job)
+            self.assertEqual(reloaded.data["budget_start"], NOW)
+            server.call.side_effect = [self.auth]
+            self.assertEqual(monitor.supervise(server, self.job, reloaded), 2)
+            self.assertNotIn("relay_count", reloaded.data)
+
+    def test_timeout_consumes_attempt_before_confirmation(self):
+        self.job["max_relays"] = 1
+        with patch("relay.executable", return_value="agy"), patch("relay.invoke", side_effect=OSError):
+            with self.assertRaises(ValueError):
+                relay.handoff(self.job, self.state, "initial", None, Mock())
+        state = monitor.State(self.state.path, self.job)
+        self.assertTrue(state.data["relay_active"])
+        self.assertTrue(relay.blocked(self.job, state))
+
+    def test_adaptive_delay_across_midnight(self):
+        midnight = 86400 * 22000
+        quota = {"short": None, "weekly": None}
+        self.assertEqual([monitor.next_quota_delay(quota, midnight, 30, n) for n in range(6)],
+                         [30, 60, 120, 240, 300, 300])
+        quota.update(short={"usedPercent": 100, "resetsAt": midnight},
+                     weekly={"usedPercent": 100, "resetsAt": midnight + 100})
+        self.assertEqual(monitor.next_quota_delay(quota, midnight - 10, 30, 5), 112)
+        quota["short"]["usedPercent"] = 1
+        self.assertEqual(monitor.next_quota_delay(quota, midnight + 10, 30, 5), 92)
+
+    def test_check_cli_only_reads_version_and_flags(self):
+        with patch("relay.executable", return_value="agy"), patch("relay.subprocess.run") as run:
+            run.side_effect = [Mock(stdout="v1", stderr=""),
+                               Mock(stdout="-p, --print --sandbox --output-format --print-timeout", stderr="")]
+            self.assertEqual(relay.check_cli()["version"], "v1")
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["--version", "--help"])
+
+    def test_cli_budget_validation(self):
+        config = self.root / "job.json"
+        for key, maximum in relay.BUDGET_LIMITS.items():
+            for value in (-1, maximum + 1, True, 1.5):
+                config.write_text(json.dumps(self.job | {key: value}))
+                with self.assertRaisesRegex(ValueError, key):
+                    monitor.load_job(config)
+
+    def test_missing_percentage_waits_without_dispatch(self):
+        for value in (None, False, "100"):
+            window = {"usedPercent": value, "resetsAt": NOW + 10}
+            quota = {"allowed": True, "short": window, "weekly": {"usedPercent": 1}}
+            self.assertFalse(monitor.permits_work(quota))
+            self.assertFalse(relay.exhausted(quota))
+            self.assertEqual(monitor.next_quota_delay(quota, NOW, 30, 1), 60)
+
+    def test_expired_budget_does_not_interrupt_completed_review(self):
+        self.job["task_minutes"] = 1
+        relay.baseline(self.job, self.state)
+        self.state.save(thread_id="T", review_pending=True, review_turn="R", budget_start=NOW - 61)
+        server = Mock()
+        server.call.side_effect = [self.auth, *self.read(self.done), self.result("RELAY_VERIFIED")]
+        with patch("monitor.time.time", return_value=NOW):
+            self.assertEqual(monitor.supervise(server, self.job, self.state), 0)
+        self.assertTrue(self.state.data["finished"])

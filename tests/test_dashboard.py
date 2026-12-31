@@ -28,6 +28,19 @@ class DashboardTest(unittest.TestCase):
         self.data = {"title": "夜间回归测试", "cwd": str(self.root), "prompt": "模拟任务"}
         self.store = Store(self.root / "state")
 
+    def test_relay_budget_round_trip(self):
+        app = create_app(self.store.directory, start_scheduler=False)
+        limits = dict(max_relays=3, max_stalled_relays=2, task_minutes=180)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            payload = self.data | limits | {"antigravity": True}
+            response = client.post("/api/jobs?start=true", json=payload)
+            self.assertEqual(response.status_code, 201)
+            config = self.store.claim(time.time())[1]
+            for key, value in limits.items():
+                self.assertEqual(response.json()["limits"][key], value)
+                self.assertEqual(config[key], value)
+                self.assertEqual(client.post("/api/jobs", json=payload | {key: -1}).status_code, 422)
+
     def test_project_job_can_be_created_and_queued_atomically(self):
         app = create_app(self.store.directory, start_scheduler=False)
         with patch("dashboard.api.validate_project") as validate, TestClient(app, base_url="http://127.0.0.1") as client:

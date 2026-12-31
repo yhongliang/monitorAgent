@@ -28,6 +28,7 @@ DEFAULTS = {
     "cwd": ".", "prompt": None, "thread_id": None, "codex_project_id": None, "continuation": CONTINUE,
     "socket": None, "allow_detached_resume": False, "poll_seconds": 30,
     "max_resumes": 4, "resume_until_complete": False, "max_auto_resets": 0, "reserve_reset_cards": 1,
+    **dict.fromkeys(relay.BUDGET_LIMITS, 0),
     "antigravity": False, "skip_card_within_seconds": 900, "reviewer": None,
 }
 RUN_OPTIONS = {"approvalPolicy": "never", "sandbox": "workspace-write"}
@@ -66,6 +67,9 @@ def load_job(path):
             raise ValueError(f"{key} 必须是非空字符串")
     if bool(job["prompt"]) == bool(job["thread_id"]):
         raise ValueError("prompt 与 thread_id 必须且只能配置一个")
+    for key, maximum in relay.BUDGET_LIMITS.items():
+        if type(job[key]) is not int or not 0 <= job[key] <= maximum:
+            raise ValueError(f"{key} 必须为 0 至 {maximum} 的整数")
     if type(job["antigravity"]) is not bool:
         raise ValueError("antigravity 必须是布尔值")
     if job["antigravity"] and (job["thread_id"] or job["socket"] or len(job["prompt"]) > 12000):
@@ -182,7 +186,7 @@ def quota_summary(quota):
 
 def permits_work(quota):
     return quota["allowed"] is True and all(
-        quota[k] and 0 <= quota[k]["usedPercent"] < 100 for k in ("short", "weekly")
+        quota[k] and type(quota[k].get("usedPercent")) in (int, float) and 0 <= quota[k]["usedPercent"] < 100 for k in ("short", "weekly")
     )
 
 
@@ -198,17 +202,19 @@ def bind_account(state, quota):
 def quota_reset_at(quota, now):
     resets = [
         window["resetsAt"] for window in (quota["short"], quota["weekly"])
-        if window and window["usedPercent"] >= 100
+        if window and type(window.get("usedPercent")) in (int, float) and window["usedPercent"] >= 100
         and type(window.get("resetsAt")) is int and window["resetsAt"] > now
     ]
     return max(resets, default=None)
 
 
-def next_quota_delay(quota, now, poll):
+def next_quota_delay(quota, now, poll, attempts=0):
     reset = quota_reset_at(quota, now)
     # The slower exhausted window controls recovery. Recheck at least every 15 minutes
     # because the account can also be reset manually.
-    return min(900, max(5, reset - now + 2)) if reset is not None else poll
+    if reset is not None:
+        return min(900, max(5, reset - now + 2))
+    return min(300, poll * 2 ** min(attempts, 6))
 
 
 def read_thread(server, thread_id):
@@ -259,6 +265,15 @@ def goal_status(server, thread_id):
     return goal["status"] if goal else None
 
 
+def budget_expired(job, state, control, now=None):
+    if not job.get("task_minutes"):
+        return False
+    if relay.remaining(job, state, int(time.time()) if now is None else now) != 0:
+        return False
+    report(control, "manual_check", "任务总时限已到，停止新派发，请核对工作区")
+    return True
+
+
 def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=False, control=None,
                   retry_interrupted=False):
     initial = not previous_turn and goal != "usageLimited"
@@ -274,6 +289,8 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
                 or (retry_interrupted and latest.get("status") != "interrupted")):
             raise ConnectionError("线程状态已变化，将重新读取")
     if control and control.is_stopping():
+        return False
+    if budget_expired(job, state, control):
         return False
     resumes = state.data["resumes"] + (not initial)
     state.save(thread_id=thread_id, dispatch={"previous_turn": previous_turn}, resumes=resumes)
@@ -329,6 +346,9 @@ def supervise(server, job, state, control=None):
         raise ValueError("Antigravity 派发结果未确认，请先检查工作区，见 docs/relay.md")
     if state.data.get("dispatch"):
         raise ValueError("上次派发结果未确认，请先检查会话，避免重复发出指令")
+    if job.get("antigravity") and job.get("task_minutes"):
+        relay.remaining(job, state, int(time.time()))
+    wait_attempts = 0
     account = server.call("account/read", {"refreshToken": False})
     if (account.get("account") or {}).get("type") != "chatgpt":
         raise ValueError("请用 ChatGPT 账户登录 Codex CLI，确认当前 App Server 的登录方式")
@@ -439,11 +459,15 @@ def supervise(server, job, state, control=None):
             announce(job, "resume_limit", "已达到本任务的自动续跑次数上限", turn=turn, control=control)
             return 2
 
+        if budget_expired(job, state, control):
+            return 2
         quota = limits(server)
         bind_account(state, quota)
         now = int(time.time())
         if control and control.is_stopping():
             return MONITOR_PAUSED
+        if budget_expired(job, state, control, now):
+            return 2
         marker = turn.get("id") or ("goal" if usage_limited else None)
         if marker and state.data.get("limit_marker") != marker:
             state.save(limit_marker=marker, retry_after=now + 90)
@@ -455,7 +479,14 @@ def supervise(server, job, state, control=None):
             continue
         if not permits_work(quota) or remaining_delay > 0:
             notice = "verifying_quota" if permits_work(quota) else "waiting_for_quota"
-            delay = next_quota_delay(quota, now, job["poll_seconds"])
+            delay = next_quota_delay(quota, now, job["poll_seconds"], wait_attempts)
+            if job.get("antigravity") and not permits_work(quota) and quota_reset_at(quota, now) is None:
+                wait_attempts += 1
+            else:
+                wait_attempts = 0
+            left = relay.remaining(job, state, now)
+            if left is not None:
+                delay = min(delay, left)
             if permits_work(quota):
                 delay = min(delay, max(5, remaining_delay))
             if last_notice != notice:
@@ -474,10 +505,13 @@ def supervise(server, job, state, control=None):
 
         if job.get("antigravity"):
             relay.baseline(job, state)
+        wait_attempts = 0
         fresh = not thread_id
         if fresh:
             if control and control.before_dispatch:
                 control.before_dispatch()
+            if budget_expired(job, state, control):
+                return 2
             options = RUN_OPTIONS | {"cwd": job["cwd"]}
             if job.get("codex_project_id"):
                 options["projectId"] = job["codex_project_id"]
@@ -490,6 +524,8 @@ def supervise(server, job, state, control=None):
             return MONITOR_PAUSED
         if not dispatch_turn(server, job, state, thread_id, turn.get("id"), goal, fresh=fresh, control=control,
                              retry_interrupted=retry_interrupted):
+            if job.get("task_minutes") and relay.remaining(job, state, int(time.time())) == 0:
+                return 2
             return MONITOR_PAUSED
         last_notice = None
 
@@ -547,6 +583,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", default="codex", help="Codex CLI 可执行文件")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check-agy", help="检查 agy 路径、版本与接力参数，不发送任务")
     run = commands.add_parser("run", help="前台监测一个任务")
     run.add_argument("config", type=Path)
     recover = commands.add_parser("recover-relay", help="确认 agy 已退出，保留变更并转交 Codex")
@@ -559,6 +596,9 @@ def main():
             reader.add_argument("--thread", help="同时显示指定 Codex 线程和回合状态")
     args = parser.parse_args()
     try:
+        if args.command == "check-agy":
+            print(json.dumps(relay.check_cli(), ensure_ascii=False, indent=2))
+            return 0
         if args.command == "recover-relay":
             return recover_relay(args.config.resolve())
         if args.command == "run":

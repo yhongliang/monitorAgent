@@ -94,6 +94,9 @@ class JobInput(Input):
     max_resumes: int = Field(default=4, ge=0, le=30)
     resume_until_complete: bool = False
     antigravity: bool = False
+    max_relays: int = Field(default=0, ge=0, le=100, strict=True)
+    max_stalled_relays: int = Field(default=0, ge=0, le=100, strict=True)
+    task_minutes: int = Field(default=0, ge=0, le=43200, strict=True)
     max_auto_resets: int = Field(default=0, ge=0, le=20)
     reserve_reset_cards: int = Field(default=1, ge=0, le=100)
     reviewer: ReviewerSettings | None = None
