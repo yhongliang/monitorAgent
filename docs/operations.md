@@ -55,11 +55,11 @@ macOS 上可用 `caffeinate -i .venv/bin/python -m dashboard` 在运行期间防
 
 ## 值守、备份和恢复
 
-- **停机前** · 先暂停正在监测的任务，等待当前回合结束并确认状态后退出本机服务。
-- **备份** · 在服务退出后复制整个数据目录，并记录执行机上原项目和 Codex 会话的位置。备份文件需与项目代码分开管理。
-- **恢复** · 将数据目录复制到目标设备，使用 `--data-dir` 启动。先核对路径、账户和会话历史。保留原 ID 的任务需要同一执行环境上的会话记录。
-- **升级** · 备份数据后更新代码、安装依赖并重建网页，然后按相同数据目录启动。
-- **换机** · 使用 `git clone https://github.com/yhongliang/monitorAgent.git` 下载代码，安装同样的依赖，登录自己的 Codex。运行记录需按备份恢复流程迁移。
+- **停机** · 暂停排期和队列，停止会话守护，确认回合、接力与批次退出后停止服务。
+- **备份** · 从候选代码目录执行 `python -m dashboard.backup create .dashboard ../monitor-before-upgrade`。自定义目录请替换源路径。备份含原文和本机配置，存放在仓库外的受保护目录。
+- **校验与还原** · 执行 `python -m dashboard.backup verify ../monitor-before-upgrade`。确认成功后执行 `python -m dashboard.backup restore ../monitor-before-upgrade ../monitor-candidate`。只向新目录还原，不自动启动。
+- **升级与回退** · 保留原代码和数据，升级在副本上验证，回退用旧版和升级前备份重新还原的独立副本。按[发布手册](release.md)核对新增写入、排期、派发标记和守护状态。
+- **换机** · 代码和本机运行记录分别处理。任务关联的工作区、会话和客户端登录需要另行核实，见[跨平台说明](cross-platform.md)。
 
 ## 唤醒、断网与重启
 
