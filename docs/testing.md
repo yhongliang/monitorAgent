@@ -45,3 +45,9 @@
 2026-12-31，macOS，基于 78e8aa8 的工作区版本。python3 -m unittest discover -s tests 通过 85 项，npm --prefix web run build 类型检查及生产构建通过。覆盖中文空格路径、CRLF 与重复验收行、多轮重启、长日志、未知字段、旧报告、需求失配、异常恢复和最终审核。模拟 Windows 参数转义与 UTF-16 长度限制，保留完整原文。
 
 python3 monitor.py check-agy 未找到独立 CLI。待在两平台使用独立测试仓库核对真实报告格式、沙箱和连续接力。对照 memory.source.prompt 逐行检查两端提示及最终审核记录，确认长日志不会覆盖验收项。Windows 实机结果待记录。
+
+## V0.6 验收记录
+
+2026-12-31，macOS，提交 3aead1c。python3 -m unittest discover -s tests 通过 92 项，npm --prefix web run build 通过。覆盖配置往返、阈值、无效额度、提前分流与复核、客户端缺失回退、审核等待、事件去重、接力状态和重启核对。python3 compare_routes.py 输出[同组离线对照](optimization.md#v06-离线对照)。两种策略共用九个样例，均未调用真实客户端。
+
+待在 Windows 和 macOS 实测表单与事件时间线。确认关闭时不提前派发，文档和测试首次低额度时只派发一次，审核任务等待恢复，仅在复核通过后完成。真实 agy 自检、沙箱及订阅验收仍待补齐。
