@@ -377,15 +377,15 @@ def announce(job, event, message, quota=None, turn=None, control=None, **details
         report(control, "review", f"第三方模型 · {review(job['reviewer'], context)}")
 
 
-def supervise(server, job, state, control=None):
+def supervise(server, job, state, control=None, *, on_progress=None):
     thread_id = state.data["thread_id"]
     if control:
         control.observe("synced", "已读取执行状态", {"thread_id": thread_id,
                         "resumes": state.data["resumes"],
                         "reset_count": state.data.get("reset_successes", 0)})
-    if state.data.get("relay_active"):
+    if state.data.get("relay_active", False) is not False:
         raise ValueError("Antigravity 派发结果未确认，请先检查工作区，见 docs/relay.md")
-    if state.data.get("dispatch"):
+    if state.data.get("dispatch") is not None:
         raise ValueError("上次派发结果未确认，请先检查会话，避免重复发出指令")
     if job.get("antigravity") and job.get("task_minutes"):
         relay.remaining(job, state, int(time.time()))
@@ -418,6 +418,8 @@ def supervise(server, job, state, control=None):
             ensure_thread(thread, job["cwd"])
             status = thread["status"]["type"]
             if status == "active":
+                if on_progress:
+                    on_progress()
                 flags = thread["status"].get("activeFlags") or []
                 notice = "等待用户审批或输入" if flags else "Codex 正在运行"
                 if last_notice != notice:
@@ -488,6 +490,8 @@ def supervise(server, job, state, control=None):
                 state.save(finished=True)
             return 0
         if goal == "active" and not usage_limited:
+            if on_progress:
+                on_progress()
             # Give the native Goals dispatcher the opportunity to start subsequent turns.
             if last_notice != "goal":
                 report(control, "running", "Codex Goal 仍处于活动状态")
@@ -554,6 +558,8 @@ def supervise(server, job, state, control=None):
             elif control:
                 control.observe("quota_check", "额度已复查", {"quota": quota_summary(quota),
                                                            "next_check_at": now + delay})
+            if on_progress:
+                on_progress()
             if control:
                 control.stop.wait(delay)
             else:
@@ -567,6 +573,8 @@ def supervise(server, job, state, control=None):
         if fresh:
             if control and control.before_dispatch:
                 control.before_dispatch()
+            if control and control.is_stopping():
+                return MONITOR_PAUSED
             if budget_expired(job, state, control):
                 return 2
             options = RUN_OPTIONS | {"cwd": job["cwd"]}
@@ -584,6 +592,8 @@ def supervise(server, job, state, control=None):
             if job.get("task_minutes") and relay.remaining(job, state, int(time.time())) == 0:
                 return 2
             return MONITOR_PAUSED
+        if on_progress:
+            on_progress()
         last_notice = None
 
 
@@ -615,13 +625,19 @@ def run_job(executable, path, control=None):
             log("此任务已完成")
             return 0
         failures = 0
+
+        def reset_backoff():
+            # A reconnect or successful login alone does not prove polling recovered.
+            nonlocal failures
+            failures = 0
+
         while True:
             try:
                 with AppServer(executable, job["socket"], private_env,
                                experimental_api=bool(job["codex_project_id"])) as server:
-                    return supervise(server, job, state, control)
+                    return supervise(server, job, state, control, on_progress=reset_backoff)
             except (ConnectionError, RpcError) as error:
-                if state.data.get("dispatch"):
+                if state.data.get("dispatch") is not None:
                     raise ValueError("派发结果未确认，请先检查原会话，避免重复派发") from error
                 if isinstance(error, RpcError) or failures >= 5:
                     raise

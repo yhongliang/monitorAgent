@@ -289,19 +289,22 @@ class Store:
         return con.execute("SELECT 1 FROM session_guards WHERE thread_id=? AND enabled=1", (thread_id,)).fetchone() is not None
 
     def can_restore_quota_wait(self, row, now):
+        config = json.loads(row["config"])
         if (row["monitor_state"] != "monitoring" or row["codex_state"] != "quota"
-                or not json.loads(row["config"]).get("resume_until_complete")
+                or not config.get("resume_until_complete")
                 or (row["window_end_at"] is not None and row["window_end_at"] <= now)):
             return False
         state = self.directory / "jobs" / ".monitor-state" / f"{row['id']}.local.json.json"
         try:
             saved = json.loads(state.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return row["thread_id"] is None
+            # Initial handoff may have run before a thread ID was assigned.
+            return row["thread_id"] is None and not config.get("antigravity")
         except (OSError, ValueError):
             return False
-        return (isinstance(saved, dict) and not saved.get("dispatch") and not saved.get("relay_active")
-                and saved.get("thread_id") == row["thread_id"])
+        return (isinstance(saved, dict) and saved.get("dispatch") is None
+                and saved.get("relay_active", False) is False
+                and "thread_id" in saved and saved["thread_id"] == row["thread_id"])
 
     def recover(self, now):
         with self.connect(write=True) as con:
