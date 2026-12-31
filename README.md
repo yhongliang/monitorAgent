@@ -4,6 +4,14 @@
 
 在同一台电脑上监测一个 Codex 任务，通过官方 App Server 查询账户的 5 小时和周额度、查找和观察本地线程，并在额度恢复后从原线程继续。适合晚上交给 Codex 执行一个有明确完成标准的任务。
 
+## 新会话续开发提示词
+
+在 Codex 或 Antigravity 中打开 monitorAgent 项目，复制以下内容作为新会话的第一条消息。
+
+```text
+请先阅读 AGENTS.md、docs/progress.md、docs/roadmap.md 和 docs/implementation-plan.md，了解项目架构、当前进度和版本规划。核对 Git 最新提交，从尚未完成的任务继续开发，保持 macOS 和 Windows 兼容，每次开发结束后同步更新进度文档及变更记录。
+```
+
 ## Antigravity 接力（可选）
 
 在「发起任务」选择新会话、直接执行，勾选「Codex 额度耗尽时交给 Antigravity」。CLI 配置使用 `"antigravity": true`。默认关闭，适用于 macOS 和 Windows 上的独立 Git 工作区。详见 [安装、运行与故障恢复](docs/relay.md)。
