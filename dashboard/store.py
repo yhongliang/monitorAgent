@@ -127,7 +127,8 @@ def public_job(row):
     result = dict(row)
     config = json.loads(result.pop("config"))
     result["schedule"] = json.loads(result["schedule"])
-    result["limits"] = {"max_resumes": config["max_resumes"], "max_auto_resets": 0,
+    result["limits"] = {"antigravity": config.get("antigravity", False),
+                        "max_resumes": config["max_resumes"], "max_auto_resets": 0,
                         "resume_until_complete": config.get("resume_until_complete", False),
                         "reserve_reset_cards": config.get("reserve_reset_cards", 1)}
     result["reviewer_model"] = (config.get("reviewer") or {}).get("model")
@@ -397,6 +398,7 @@ class Store:
 
     def progress(self, job_id, now, kind, message, details):
         codex = {
+            "relay_started": "quota", "relay_finished": "quota",
             "running": "running", "approval": "approval", "waiting_for_quota": "quota",
             "verifying_quota": "quota", "completed": "completed", "reconnecting": "reconnecting",
             "manual_check": "attention", "resume_limit": "attention", "paused": "attention",

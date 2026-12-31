@@ -5,6 +5,8 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import relay
+import tempfile
 import json
 from pathlib import Path
 import os
@@ -26,7 +28,7 @@ DEFAULTS = {
     "cwd": ".", "prompt": None, "thread_id": None, "codex_project_id": None, "continuation": CONTINUE,
     "socket": None, "allow_detached_resume": False, "poll_seconds": 30,
     "max_resumes": 4, "resume_until_complete": False, "max_auto_resets": 0, "reserve_reset_cards": 1,
-    "skip_card_within_seconds": 900, "reviewer": None,
+    "antigravity": False, "skip_card_within_seconds": 900, "reviewer": None,
 }
 RUN_OPTIONS = {"approvalPolicy": "never", "sandbox": "workspace-write"}
 MONITOR_PAUSED = 75
@@ -64,6 +66,10 @@ def load_job(path):
             raise ValueError(f"{key} 必须是非空字符串")
     if bool(job["prompt"]) == bool(job["thread_id"]):
         raise ValueError("prompt 与 thread_id 必须且只能配置一个")
+    if type(job["antigravity"]) is not bool:
+        raise ValueError("antigravity 必须是布尔值")
+    if job["antigravity"] and (job["thread_id"] or job["socket"] or len(job["prompt"]) > 12000):
+        raise ValueError("接力仅支持独立新任务，指令最多 12000 字")
     if job["thread_id"] and job["codex_project_id"]:
         raise ValueError("codex_project_id 只适用于新建会话")
     if type(job["allow_detached_resume"]) is not bool:
@@ -116,6 +122,8 @@ class State:
         identity = {k: job[k] for k in ("cwd", "prompt", "thread_id", "socket")}
         if job.get("codex_project_id"):
             identity["codex_project_id"] = job["codex_project_id"]
+        if job.get("antigravity"):
+            identity["antigravity"] = True
         fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         self.data = {"fingerprint": fingerprint, "thread_id": job["thread_id"], "resumes": 0}
         if path.exists():
@@ -265,10 +273,12 @@ def dispatch_turn(server, job, state, thread_id, previous_turn, goal, fresh=Fals
         "threadId": thread_id,
         "approvalPolicy": "never",
         "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": False},
-        "input": [{"type": "text", "text": job["prompt"] if initial else job["continuation"]}],
+        "input": [{"type": "text", "text": relay.instructions(job, state, initial)}],
     })["turn"]
     state.save(dispatch=None, expected_turn=turn["id"], previous_turn=previous_turn,
                expected_deadline=time.time() + 120)
+    if state.data.get("review_pending"):
+        report(control, "relay_review", "Codex 正在审核交接内容并继续任务")
     report(control, "running", "Codex 回合已启动" if initial else "Codex 已沿原线程续跑",
            thread_id=thread_id, turn_id=turn["id"], resumes=resumes)
     return True
@@ -300,6 +310,8 @@ def supervise(server, job, state, control=None):
         control.observe("synced", "已读取执行状态", {"thread_id": thread_id,
                         "resumes": state.data["resumes"],
                         "reset_count": state.data.get("reset_successes", 0)})
+    if state.data.get("relay_active"):
+        raise ValueError("Antigravity 派发结果未确认，请先检查工作区，见 docs/relay.md")
     if state.data.get("dispatch"):
         raise ValueError("上次派发结果未确认，请先检查会话，避免重复发出指令")
     account = server.call("account/read", {"refreshToken": False})
@@ -371,6 +383,12 @@ def supervise(server, job, state, control=None):
             announce(job, goal, f"Codex Goal 状态为 {goal}，监测已停止", turn=turn, control=control)
             return 2
         if goal == "complete" or (turn.get("status") == "completed" and not goal):
+            if state.data.get("review_pending"):
+                relay.baseline(job, state)
+                if goal or not relay.verified(server, thread_id, turn["id"]):
+                    report(control, "manual_check", "Codex 尚未确认验收通过，请查看原会话")
+                    return 2
+                state.save(review_pending=False)
             announce(job, "completed", "Codex 回合已完成，请在会话中查看结果", turn=turn, control=control)
             state.save(finished=True)
             return 0
@@ -403,6 +421,11 @@ def supervise(server, job, state, control=None):
         if marker and state.data.get("limit_marker") != marker:
             state.save(limit_marker=marker, retry_after=now + 90)
         remaining_delay = state.data.get("retry_after", 0) - now if usage_limited else 0
+        relay_marker = marker or "initial"
+        if (job.get("antigravity") and not goal and not retry_interrupted
+                and relay.exhausted(quota) and state.data.get("relay_marker") != relay_marker):
+            relay.handoff(job, state, relay_marker, control, report)
+            continue
         if not permits_work(quota) or remaining_delay > 0:
             notice = "verifying_quota" if permits_work(quota) else "waiting_for_quota"
             delay = next_quota_delay(quota, now, job["poll_seconds"])
@@ -422,6 +445,8 @@ def supervise(server, job, state, control=None):
                 time.sleep(delay)
             continue
 
+        if job.get("antigravity"):
+            relay.baseline(job, state)
         fresh = not thread_id
         if fresh:
             if control and control.before_dispatch:
@@ -442,11 +467,30 @@ def supervise(server, job, state, control=None):
         last_notice = None
 
 
+def workspace_lock(job):
+    lock_id = hashlib.sha256(os.path.normcase(job["cwd"]).encode()).hexdigest()
+    return lock_job(Path(tempfile.gettempdir()) / "monitorAgent-locks" / (lock_id + ".lock"))
+
+
+def recover_relay(path):
+    job = load_job(path)
+    state_path = path.parent / ".monitor-state" / f"{path.name}.json"
+    with lock_job(state_path.with_suffix(".lock")), workspace_lock(job):
+        state = State(state_path, job)
+        if not job["antigravity"] or not state.data.get("relay_active"):
+            raise ValueError("没有待核对的 Antigravity 派发")
+        relay.baseline(job, state)
+        state.save(relay_active=False, handoff="上一次接力异常结束，已人工确认进程退出，请审核全部变更。",
+                   review_pending=True)
+        log("已标记交接待复核。请重新启动原任务，等待 Codex 审核")
+        return 0
+
+
 def run_job(executable, path, control=None):
     job = load_job(path)
     private_env = (job["reviewer"] or {}).get("api_key_env")
     state_path = path.parent / ".monitor-state" / f"{path.name}.json"
-    with lock_job(state_path.with_suffix(".lock")):
+    with lock_job(state_path.with_suffix(".lock")), workspace_lock(job):
         state = State(state_path, job)
         if state.data.get("finished"):
             log("此任务已完成")
@@ -478,6 +522,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="前台监测一个任务")
     run.add_argument("config", type=Path)
+    recover = commands.add_parser("recover-relay", help="确认 agy 已退出，保留变更并转交 Codex")
+    recover.add_argument("config", type=Path)
+    recover.add_argument("--confirmed-stopped", required=True, action="store_true")
     for command in ("status", "threads"):
         reader = commands.add_parser(command)
         reader.add_argument("--socket", type=Path, help="现有 App Server 的 Unix socket")
@@ -485,6 +532,8 @@ def main():
             reader.add_argument("--thread", help="同时显示指定 Codex 线程和回合状态")
     args = parser.parse_args()
     try:
+        if args.command == "recover-relay":
+            return recover_relay(args.config.resolve())
         if args.command == "run":
             return run_job(args.codex, args.config.resolve())
         with AppServer(args.codex, args.socket) as server:

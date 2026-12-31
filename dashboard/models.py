@@ -93,6 +93,7 @@ class JobInput(Input):
     allow_detached_resume: bool = False
     max_resumes: int = Field(default=4, ge=0, le=30)
     resume_until_complete: bool = False
+    antigravity: bool = False
     max_auto_resets: int = Field(default=0, ge=0, le=20)
     reserve_reset_cards: int = Field(default=1, ge=0, le=100)
     reviewer: ReviewerSettings | None = None
@@ -124,6 +125,8 @@ class JobInput(Input):
         self.socket = self.socket or None
         if bool(self.prompt) == bool(self.thread_id):
             raise ValueError("请输入任务提示或已有线程 ID，两者选一")
+        if self.antigravity and (self.thread_id or self.socket or len(self.prompt) > 12000):
+            raise ValueError("Antigravity 接力仅支持独立新任务，指令最多 12000 字")
         if self.codex_project_id and self.thread_id:
             raise ValueError("新建会话时才可以指定 Codex 项目")
         if self.thread_id and not (self.socket or self.allow_detached_resume):

@@ -4,6 +4,10 @@
 
 在同一台电脑上监测一个 Codex 任务，通过官方 App Server 查询账户的 5 小时和周额度、查找和观察本地线程，并在额度恢复后从原线程继续。适合晚上交给 Codex 执行一个有明确完成标准的任务。
 
+## Antigravity 接力（可选）
+
+在「发起任务」选择新会话、直接执行，勾选「Codex 额度耗尽时交给 Antigravity」。CLI 配置使用 `"antigravity": true`。默认关闭，适用于 macOS 和 Windows 上的独立 Git 工作区。详见 [安装、运行与故障恢复](docs/relay.md)。
+
 ## 网页控制台
 
 本地网页提供任务列表、立即监测、一次或每日跨午夜排期、暂停、额度总览和事件记录。后台继续使用项目已有的命令行监测逻辑。完成构建后，用 `python -m dashboard` 启动并打开 [本机控制台](http://127.0.0.1:8765)。
@@ -29,7 +33,7 @@
 | --- | --- | --- |
 | Codex 原生 Goal | 已在 Codex 里开始长任务，想先用内置能力 | 用 `/goal` 给出目标和验收标准。账户界面的 **Allow your assistant to use resets** 可授权 Codex 在满足条件时使用已有重置卡。 [Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) · [重置卡规则](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) |
 | 本仓库的本地监测器 | 要按实际刷新时间继续同一线程，并查看任务事件 | 让监测器新建并管理线程，或让它接入与现有会话相同的 App Server。 [App Server](https://learn.chatgpt.com/docs/app-server) |
-| 独立 API 执行器 | 需要另一家模型直接接手编程，并愿意使用其独立的计费和任务状态 | 用另一执行器读写经过审查的任务交接文件。本项目接入第三方模型做状态报告，代码执行仍由 Codex 完成。 |
+| 独立 API 执行器 | 需要另一家模型直接接手编程，并愿意使用其独立的计费和任务状态 | 用另一执行器读写经过审查的任务交接文件。第三方状态摘要不执行代码。Antigravity 接力使用独立的官方 CLI 开关。 |
 
 ## 从另一台电脑使用
 

@@ -36,6 +36,7 @@ const title = ref('')
 const schedule = ref(newSchedule())
 const resume = ref(false)
 const maxResumes = ref(4)
+const relayEnabled = ref(false)
 const sharedThread = ref('')
 const socket = ref('')
 const detached = ref(false)
@@ -157,6 +158,10 @@ function stopThenSend() {
 function submit() {
   if (busy.value || running.value) return
   if (target.value !== 'shared' && !prompt.value.trim()) return
+  if (target.value === 'new' && method.value === 'direct' && relayEnabled.value && prompt.value.trim().length > 12000) {
+    error.value = 'Antigravity 接力指令最多 12000 字，请缩短指令。'
+    return
+  }
   if (target.value === 'desktop' && !session.value) return
   if (method.value === 'plan' && target.value !== 'shared') {
     if (prompt.value.trim().length > 12000) {
@@ -178,6 +183,7 @@ function submit() {
       prompt: existing ? null : prompt.value.trim(), thread_id: existing ? sharedThread.value.trim() : null,
       socket: existing && socket.value.trim() ? socket.value.trim() : null,
       allow_detached_resume: existing && detached.value, max_resumes: maxResumes.value,
+      antigravity: !existing && relayEnabled.value,
       schedule: { ...schedule.value, at: schedule.value.mode === 'once' ? schedule.value.at : null,
         start: schedule.value.mode === 'daily' ? schedule.value.start : null,
         end: schedule.value.mode === 'daily' ? schedule.value.end : null },
@@ -240,6 +246,10 @@ const submitLabel = computed(() => method.value === 'plan' && target.value !== '
             </div>
             <label v-if="target !== 'desktop' && (target === 'shared' || method === 'direct')"><span>任务名称（可选）</span><input v-model="title" maxlength="100"></label>
             <label v-if="target !== 'shared'" class="form-wide"><span>任务指令</span><textarea v-model="prompt" :maxlength="method === 'plan' ? 12000 : target === 'desktop' ? 20000 : 32000" rows="4" placeholder="说明要做的工作和完成标准" required /></label>
+            <template v-if="target === 'new' && method === 'direct'">
+              <label class="checkbox form-wide"><input v-model="relayEnabled" type="checkbox"><span>Codex 额度耗尽时交给 Antigravity</span></label>
+              <p v-if="relayEnabled" class="muted form-wide">将任务指令和工作区访问权交给本机 agy，可能消耗 Google 额度。请使用干净的 Git 根目录，指令最多 12000 字。每次接力最多 20 分钟，之后由 Codex 审核并继续。</p>
+            </template>
             <label v-if="target === 'desktop' && method === 'direct'" class="checkbox form-wide"><input v-model="resume" type="checkbox"><span>额度自然恢复后自动续跑普通回合</span></label>
           </div>
         </fieldset>

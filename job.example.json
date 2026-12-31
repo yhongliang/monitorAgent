@@ -6,6 +6,7 @@
   "socket": null,
   "allow_detached_resume": false,
   "poll_seconds": 30,
+  "antigravity": false,
   "max_resumes": 4,
   "reviewer": null
 }
