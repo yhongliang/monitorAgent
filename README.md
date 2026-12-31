@@ -16,6 +16,8 @@
 
 在「发起任务」选择新会话、直接执行，勾选「Codex 额度耗尽时交给 Antigravity」。CLI 配置使用 `"antigravity": true`。默认关闭，适用于 macOS 和 Windows 上的独立 Git 工作区。详见 [安装、运行与故障恢复](docs/relay.md)。
 
+开启接力后可选设接力次数、连续无改动次数和任务总时限，默认均为 0（不限）。用 `python monitor.py check-agy` 检查当前解释器能否找到 agy 及所需参数。详见 [预算与动态等待](docs/quota-strategy.md#接力预算与动态等待)。
+
 ## 开发与交接
 
 换设备先看 [当前进度](docs/progress.md) 和 [跨平台同步](docs/cross-platform.md)。开发前阅读 [协作约定](AGENTS.md)。

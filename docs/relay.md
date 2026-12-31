@@ -34,11 +34,15 @@ npm.cmd --prefix web run build
 
 建议使用支持 Antigravity 沙箱的新版 Windows 11。使用原生 agy.exe，可在启动前设置 `$env:MONITOR_AGY = 'C:\实际路径\agy.exe'`。Codex 如未被识别，请以 `--codex` 指定可执行文件完整路径。两个系统都使用 stdio，无需 Unix socket。接力总是传入 --sandbox，若本机不支持，请保留仅 Codex 模式。
 
+## 客户端自检
+
+在启动调度器的同一终端运行 `python monitor.py check-agy`，将 python 替换成上文对应系统的解释器。命令只调用 --version 和 --help，检查参数名称，不验证登录、额度或实际沙箱权限。显式设置 MONITOR_AGY 时只使用指定程序。否则按 PATH、用户目录的 .local/bin、.antigravity/bin 顺序查找，Windows 只接受 agy.exe。找不到时在启用 CLI 的终端运行 macOS 的 `command -v agy` 或 PowerShell 的 `(Get-Command agy).Source`，用所得路径设置 MONITOR_AGY 后重启服务。
+
 ## 创建和观察
 
 1. 打开 [本机工作台](http://127.0.0.1:8765)，点「发起任务」，选择新会话和「直接发送任务」，勾选 Antigravity 接力。已有会话、原生 Goal、计划编排保持原有行为。
 2. 写清验收条件和测试命令，最多 12000 字。在「排期与续跑」中将续跑上限设为正数。达到上限后转人工处理。保持机器唤醒和服务运行。
-3. 也可复制 job.example.json 为 job.local.json，设置 cwd、prompt 和 `"antigravity": true`，使用上述 Python 运行 `monitor.py run job.local.json`。Windows JSON 路径可用正斜杠。
+3. 可选设置 [接力预算](quota-strategy.md#接力预算与动态等待)。也可复制 job.example.json 为 job.local.json，设置 cwd、prompt 和 `"antigravity": true`，使用上述 Python 运行 `monitor.py run job.local.json`。Windows JSON 路径可用正斜杠。
 4. 观察任务事件。额度明确耗尽时（5 小时或周窗口达到 100%），新任务可先交给 agy。已执行的普通回合必须先因 usageLimitExceeded 结束。正常运行中不抢占，额度未知、网络断开和用户中断不会派发给 agy。
 5. 每次耗尽最多一次接力，首次启动已无额度也可接力一次。agy 限时 20 分钟，外层额外留 60 秒退出。暂停和排期结束只阻止后续派发。找不到 agy 会记录事件并等待 Codex。CLI 非零退出或结果异常时保留现场，交给 Codex 排查。不会循环消耗 Google 额度。
 6. agy 结束后复查额度。两个窗口有余量且服务允许时，Codex 在原线程审核，首次尚无线程则新建。它检查基线以来的修改和未跟踪文件，接手剩余任务并验证。只有调度器派发的审核回合在最终消息最后一行明确回复 RELAY_VERIFIED 才标记接力任务完成，否则需要人工核对。这是模型的验收声明，重要项目请额外检查 CI 结果。
