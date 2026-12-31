@@ -51,3 +51,11 @@ python3 monitor.py check-agy 未找到独立 CLI。待在两平台使用独立�
 2026-12-31，macOS，提交 3aead1c。python3 -m unittest discover -s tests 通过 92 项，npm --prefix web run build 通过。覆盖配置往返、阈值、无效额度、提前分流与复核、客户端缺失回退、审核等待、事件去重、接力状态和重启核对。python3 compare_routes.py 输出[同组离线对照](optimization.md#v06-离线对照)。两种策略共用九个样例，均未调用真实客户端。
 
 待在 Windows 和 macOS 实测表单与事件时间线。确认关闭时不提前派发，文档和测试首次低额度时只派发一次，审核任务等待恢复，仅在复核通过后完成。真实 agy 自检、沙箱及订阅验收仍待补齐。
+
+## V0.7 验收记录
+
+2026-12-31，macOS，提交 6afbd7f。python3 -m unittest discover -s tests 与快进同步后的 .venv/bin/python -m unittest discover -s tests 各通过 102 项，npm --prefix web run build 在两份工作区均通过。batch.example.json 通过配置校验，首批可执行项为 install 和 test。
+
+tests/test_batch.py 使用临时 Git 仓库、并发屏障和模拟客户端。验证中文空格路径、独立分支并发、前向引用和依赖汇合、重复运行拒绝、非法依赖、工作区锁、HEAD 漂移、越界变更、验收和集成复测失败。真实 Git 冲突保留未合并索引、MERGE_HEAD 和双方分支，后继未派发，原仓库 HEAD 不变。
+
+未运行真实订阅批次。check-agy 未找到独立 CLI，Windows 工作流暂无可核对结果。按[并行手册](parallel.md)复验时记录 Git 版本、分支、任务启动顺序、冲突现场和人工处置结果。
